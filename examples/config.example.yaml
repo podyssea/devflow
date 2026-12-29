@@ -1,0 +1,52 @@
+schema_version: 1
+
+projects:
+  - id: studio
+    name: Sample Studio
+    environments:
+      - id: sandbox
+        name: Sandbox
+        sync_workflow: sync-demo
+      - id: failure
+        name: Failure demo
+        sync_workflow: sync-failure
+      - id: timeout
+        name: Timeout demo
+        sync_workflow: sync-timeout
+      - id: cancellation
+        name: Cancellation demo
+        sync_workflow: sync-cancellation
+
+workflows:
+  - id: sync-demo
+    name: Simulate sync
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: [./sync_fixture.sh, success]
+        timeout_seconds: 10
+  - id: sync-failure
+    name: Simulate failure
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: [./sync_fixture.sh, failure]
+        timeout_seconds: 10
+  - id: sync-timeout
+    name: Simulate timeout
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: [./sync_fixture.sh, timeout]
+        timeout_seconds: 1
+  - id: sync-cancellation
+    name: Simulate a cancellable sync
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: [./sync_fixture.sh, cancellation]
+        timeout_seconds: 60

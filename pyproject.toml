@@ -1,0 +1,34 @@
+[project]
+name = "devflow"
+version = "0.1.0"
+description = "Local-first developer workflow dashboard for macOS"
+readme = "README.md"
+requires-python = ">=3.12"
+dependencies = [
+    "pydantic>=2.10,<3",
+    "pyside6-essentials>=6.8,<7",
+    "pyyaml>=6.0.2,<7",
+    "qasync>=0.28,<1",
+]
+
+[project.scripts]
+devflow = "devflow:main"
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "ruff>=0.11",
+]
+
+[build-system]
+requires = ["uv_build>=0.14.0,<0.15.0"]
+build-backend = "uv_build"
+
+[tool.ruff]
+target-version = "py312"
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F", "I", "UP", "B"]
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
