@@ -59,6 +59,9 @@ def apply_theme(app: QApplication) -> None:
     app.setStyleSheet(
         f"""
         QMainWindow, QWidget#workspace {{ background: {colors.background}; }}
+        QScrollArea#pageScroll, QScrollArea#pageScroll > QWidget > QWidget {{
+            background: transparent; border: 0;
+        }}
         QFrame#sidebar {{ background: {colors.sidebar}; border-right: 1px solid {colors.border}; }}
         QFrame[panel="true"] {{
             background: {colors.panel}; border: 1px solid {colors.border}; border-radius: 9px;

@@ -44,6 +44,19 @@ Acceptance criteria
 - The browser opens the configured management URL. Logs stream without blocking the UI, cancellation releases the stream, and a synthetic multiline Python traceback is identified with its surrounding output.
 - Provider contract tests exercise success, failures, disconnects, and destructive-action gating against synthetic fixtures or disposable services. Verification reports distinguish loopback SSH, native Keychain, Cocoa, synthetic Compose responses, and any tests against a real Docker daemon.
 
+## Phase 3.1E · Acceptance corrections, compact widget, and real activation
+
+Phases 3.0.1 and 3.1A–3.1D (safety hardening, private configuration, real-environment discovery, legacy Compose compatibility, combined logs and project-wide restart) are tracked in `deliverables/`. Manual acceptance testing against the 19-client profile and a private development profile surfaced a corrected client model and several presentation defects, addressed in stages:
+
+- **3.1E.1 · Acceptance corrections and client model (complete).** Documented the client model (a `Project` is an independent client; see [Client model](ARCHITECTURE.md#client-model)), changed `LaunchKind.TABLEPLUS` to launch the application by default while clearly distinguishing an application-only open from a configured client connection, added always-visible reasons for unavailable sync, launch, and remote container actions, fixed the dashboard's resizing-induced layout, exposed the selected client's repository path and environment summary, and added Finder and other launcher actions to the menu bar. Added regression coverage for cross-client isolation on a shared SSH host. Deferred the private-profile data correction itself pending confirmation of Nullpoint Demo's own remote working directory, Compose project, and management URL.
+- **3.1E.2 · Compact widget and visual redesign.** Introduce a compact floating window sharing the existing `DesktopController` and `RemoteController` state, and simplify the full application's visual hierarchy.
+- **3.1E.3 · Real environment activation.** Correct the private Nullpoint Demo / Tiomarkets profile once their respective remote configuration is confirmed, then verify read-only status, combined logs, the real sync workflow, and explicitly authorized lifecycle operations in controlled stages. Resolve the standalone Compose (1.23.1) target-identity limitation that currently blocks acknowledging an unknown outcome on a legacy daemon.
+- **3.1E.4 · Multi-client adoption.** Make the existing 19-client configuration conveniently accessible without per-profile launch commands, reusing the same workflow implementations.
+
+## Phase 3.1F · Daily workflow testing
+
+Use DevFlow during normal development for about a week and collect feedback on convenience, reliability, responsiveness, widget usefulness, time saved, missing functionality, and unnecessary complexity before expanding the product.
+
 ## Phase 4 · Read-only MySQL inspection
 
 Add configured connectivity, a connection check, bounded table previews, and saved parameterized queries. Introduce PyMySQL, and SQLAlchemy if the selected database implementation needs it.

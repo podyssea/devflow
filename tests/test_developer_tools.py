@@ -61,6 +61,54 @@ def test_passes_resolved_local_paths_and_application_arguments(tmp_path: Path) -
     assert asyncio.run(tools.git_status(project)) == GitStatus("repo", 0, 0, 0)
 
 
+def test_tableplus_launches_generically_without_a_configured_connection(
+    tmp_path: Path,
+) -> None:
+    launcher = RecordingLauncher()
+    tools = DeveloperTools(GitFixture(), launcher, tmp_path)
+    project = Project(
+        id="fixture",
+        name="Fixture",
+        environments=({"id": "test", "name": "Test", "sync_workflow": "sync"},),
+    )
+    assert tools.launch_available(project, LaunchKind.TABLEPLUS) is True
+    assert "TablePlus only" in tools.launch_reason(project, LaunchKind.TABLEPLUS)
+    asyncio.run(tools.request_open(project, LaunchKind.TABLEPLUS))
+    assert launcher.requests == [
+        LaunchRequest("com.tinyapp.TablePlus", None, None, (), False)
+    ]
+
+
+def test_tableplus_reports_configured_connection_without_a_reason(
+    tmp_path: Path,
+) -> None:
+    tools = DeveloperTools(GitFixture(), RecordingLauncher(), tmp_path)
+    project = Project(
+        id="fixture",
+        name="Fixture",
+        environments=({"id": "test", "name": "Test", "sync_workflow": "sync"},),
+        launchers=ProjectLaunchers(
+            tableplus=ApplicationLaunch(target_path="./fixture-document")
+        ),
+    )
+    assert tools.launch_available(project, LaunchKind.TABLEPLUS) is True
+    assert tools.launch_reason(project, LaunchKind.TABLEPLUS) == ""
+
+
+def test_explicitly_disabled_launcher_stays_unavailable(tmp_path: Path) -> None:
+    tools = DeveloperTools(GitFixture(), RecordingLauncher(), tmp_path)
+    project = Project(
+        id="fixture",
+        name="Fixture",
+        environments=({"id": "test", "name": "Test", "sync_workflow": "sync"},),
+        launchers=ProjectLaunchers(tableplus=ApplicationLaunch(enabled=False)),
+    )
+    assert tools.launch_available(project, LaunchKind.TABLEPLUS) is False
+    assert "Disabled" in tools.launch_reason(project, LaunchKind.TABLEPLUS)
+    with pytest.raises(LaunchError, match="not configured"):
+        asyncio.run(tools.request_open(project, LaunchKind.TABLEPLUS))
+
+
 @pytest.mark.parametrize(
     "values",
     [

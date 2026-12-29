@@ -1,5 +1,5 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QLabel, QVBoxLayout, QWidget
+from PySide6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
 
 from devflow.presentation.theme import PAGE_MARGIN, PANEL_PADDING, SECTION_GAP
 
@@ -17,12 +17,18 @@ def label(
 
 
 def page(title: str) -> tuple[QWidget, QVBoxLayout]:
-    widget = QWidget()
-    layout = QVBoxLayout(widget)
+    inner = QWidget()
+    layout = QVBoxLayout(inner)
     layout.setContentsMargins(PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN, PAGE_MARGIN)
     layout.setSpacing(SECTION_GAP)
     layout.addWidget(label(title, name="pageTitle"))
-    return widget, layout
+
+    scroll = QScrollArea()
+    scroll.setObjectName("pageScroll")
+    scroll.setWidgetResizable(True)
+    scroll.setFrameShape(QFrame.Shape.NoFrame)
+    scroll.setWidget(inner)
+    return scroll, layout
 
 
 def panel() -> tuple[QFrame, QVBoxLayout]:

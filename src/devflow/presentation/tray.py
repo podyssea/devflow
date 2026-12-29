@@ -1,7 +1,10 @@
 from PySide6.QtCore import Signal
+from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
+from devflow.domain.configuration import LaunchKind
 from devflow.presentation.controller import DesktopController
+from devflow.presentation.dashboard import LAUNCH_LABELS
 from devflow.presentation.icons import menu_bar_icon
 
 
@@ -25,8 +28,16 @@ class MenuBar(QSystemTrayIcon):
         self.run_action = self._menu.addAction("Run Sync", self.run_requested.emit)
         self.cancel_action = self._menu.addAction("Cancel Sync", controller.cancel_sync)
         self._menu.addSeparator()
+        self.launch_actions: dict[LaunchKind, QAction] = {}
+        for kind, title in LAUNCH_LABELS.items():
+            action = self._menu.addAction(
+                f"Open in {title}",
+                lambda _checked=False, kind=kind: controller.request_launch(kind),
+            )
+            self.launch_actions[kind] = action
+        self._menu.addSeparator()
         self.open_action = self._menu.addAction(
-            "Open DevFlow", self.open_requested.emit
+            "Open DevFlow Window", self.open_requested.emit
         )
         self.settings_action = self._menu.addAction(
             "Settings…", self.settings_requested.emit
@@ -34,12 +45,18 @@ class MenuBar(QSystemTrayIcon):
         self._menu.addSeparator()
         self.quit_action = self._menu.addAction("Quit DevFlow", controller.request_quit)
         self.setContextMenu(self._menu)
+        self.activated.connect(self._on_activated)
         controller.state_changed.connect(self.refresh)
         controller.run_updated.connect(self.refresh)
+        controller.launch_changed.connect(self.refresh)
         if controller.remote is not None:
             controller.remote.changed.connect(self.refresh)
         self._menu.aboutToShow.connect(self.refresh)
         self.refresh()
+
+    def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        if reason == QSystemTrayIcon.ActivationReason.Trigger:
+            self.open_requested.emit()
 
     def refresh(self) -> None:
         controller = self._controller
@@ -57,3 +74,9 @@ class MenuBar(QSystemTrayIcon):
         )
         self.run_action.setEnabled(controller.can_run)
         self.cancel_action.setEnabled(controller.can_cancel)
+        for kind, action in self.launch_actions.items():
+            available = controller.launch_available(kind)
+            action.setEnabled(available)
+            reason = controller.launch_reason(kind)
+            action.setStatusTip(reason)
+            action.setToolTip(reason)

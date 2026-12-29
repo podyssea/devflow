@@ -165,6 +165,105 @@ def test_menu_and_dashboard_share_selection_execution_and_shutdown(
     qt_loop.run_until_complete(test())
 
 
+def test_tray_exposes_launchers_and_clear_window_action(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        from devflow.domain.configuration import LaunchKind
+
+        controller = make_controller(tmp_path, ControlledCommand(), DeferredGit())
+        tray = MenuBar(controller)
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        assert tray.open_action.text() == "Open DevFlow Window"
+        assert {action.text() for action in tray.launch_actions.values()} == {
+            "Open in PyCharm",
+            "Open in TablePlus",
+            "Open in Finder",
+            "Open in Terminal",
+        }
+        # TablePlus is launchable generically even without a configured connection.
+        assert tray.launch_actions[LaunchKind.TABLEPLUS].isEnabled()
+        assert tray.launch_actions[LaunchKind.FINDER].isEnabled()
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_dashboard_shows_repository_path_and_environment_distinctly(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand(), DeferredGit())
+        window = MainWindow(controller)
+        window.show()
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        assert window.dashboard.project_info.isVisible()
+        text = window.dashboard.project_info.text()
+        assert "Repository:" in text and "sample-project" in text
+        assert "Environment: Sandbox" in text and "No remote configured" in text
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_dashboard_explains_unavailable_launchers_and_sync(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        from devflow.domain.configuration import LaunchKind
+
+        controller = make_controller(tmp_path, ControlledCommand(), DeferredGit())
+        window = MainWindow(controller)
+        window.show()
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        # TablePlus is enabled but is clearly marked as an application-only launch.
+        button = window.dashboard.launch_buttons[LaunchKind.TABLEPLUS]
+        assert button.isEnabled()
+        assert "TablePlus only" in button.toolTip()
+        assert "TablePlus" in window.dashboard.launch_notes.text()
+
+        controller.select_project("second")
+        window.dashboard.show_controls(controller)
+        assert not window.dashboard.run_reason.isVisible()
+        assert window.dashboard.run_button.isEnabled()
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_pages_are_scrollable_and_window_resizes_to_minimum_without_error(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        from PySide6.QtWidgets import QScrollArea
+
+        controller = make_controller(tmp_path, ControlledCommand(), DeferredGit())
+        window = MainWindow(controller)
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        assert window.dashboard.findChild(QScrollArea, "pageScroll") is not None
+        window.resize(window.minimumWidth(), window.minimumHeight())
+        assert window.size().width() == window.minimumWidth()
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
 def test_git_refresh_debounces_and_discards_stale_results(
     qt_loop: QEventLoop, tmp_path: Path
 ) -> None:

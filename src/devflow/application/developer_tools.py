@@ -47,9 +47,31 @@ class DeveloperTools:
 
     def launch_available(self, project: Project, kind: LaunchKind) -> bool:
         config = project.launchers.get(kind)
+        if config is not None and not config.enabled:
+            return False
         if kind in PROJECT_TARGETS:
             return bool(project.directory or (config and config.target_path))
+        if kind is LaunchKind.TABLEPLUS:
+            return True
         return config is not None
+
+    def launch_reason(self, project: Project, kind: LaunchKind) -> str:
+        """Explain why `kind` is unavailable for `project`, or "" if available."""
+        config = project.launchers.get(kind)
+        if config is not None and not config.enabled:
+            return "Disabled in configuration for this project."
+        if kind in PROJECT_TARGETS:
+            if project.directory or (config and config.target_path):
+                return ""
+            return "No project directory or launcher path is configured."
+        if kind is LaunchKind.TABLEPLUS:
+            if config and config.target_path:
+                return ""
+            return (
+                "Opens TablePlus only. No client-specific database connection "
+                "is configured for this project."
+            )
+        return "" if config is not None else "Not configured for this project."
 
     async def request_open(self, project: Project, kind: LaunchKind) -> None:
         if not self.launch_available(project, kind):

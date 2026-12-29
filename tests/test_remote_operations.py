@@ -27,20 +27,25 @@ from devflow.persistence.remote_audit import SQLiteRemoteAudit
 
 
 def target(
-    *, env: str = "fixture", removal: bool = False, executable: str = "docker compose"
+    *,
+    project: str = "project",
+    env: str = "fixture",
+    removal: bool = False,
+    executable: str = "docker compose",
+    compose_project: str = "demo",
+    hostname: str = "127.0.0.1",
+    directory: str = "/fixtures/dev's project",
 ) -> RemoteTarget:
     return RemoteTarget(
-        "project",
+        project,
         env,
         f"Sample / {env}",
-        SSHSettings(
-            hostname="127.0.0.1", username="fixture", known_hosts="known_hosts"
-        ),
+        SSHSettings(hostname=hostname, username="fixture", known_hosts="known_hosts"),
         ComposeSettings(
             executable=executable,
-            directory="/fixtures/dev's project",
+            directory=directory,
             files=("one.yaml", "with spaces.yaml"),
-            project_name="demo",
+            project_name=compose_project,
             allow_volume_removal=removal,
         ),
         LogSettings(),
@@ -242,6 +247,118 @@ def test_conflicts_unknown_reconnect_and_captured_operation_target(
             service.prepare(first, ContainerAction.STOP, "api")
         await service.acknowledge(service.prepare_acknowledgement(first))
         assert operation.status is OperationStatus.UNKNOWN
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_two_clients_sharing_one_ssh_host_stay_fully_isolated() -> None:
+    """Independent clients (distinct project/environment/Compose project and
+    remote directory) sharing one SSH host must never conflict, block, or
+    share cached status, even though the endpoint is identical."""
+
+    async def check() -> None:
+        transport = Transport()
+        provider = Provider()
+        audit = Audit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        nullpoint = target(
+            project="nullpoint-demo",
+            env="development",
+            compose_project="nullpoint",
+            hostname="shared.example",
+            directory="/opt/development/Nullpoint_Demo/docker",
+        )
+        tiomarkets = target(
+            project="tiomarkets",
+            env="development",
+            compose_project="tiomarkets",
+            hostname="shared.example",
+            directory="/opt/development/Tiomarkets/docker",
+        )
+        assert nullpoint != tiomarkets
+        assert nullpoint.endpoint == tiomarkets.endpoint
+        service.configure({nullpoint, tiomarkets})
+        await service.refresh(nullpoint)
+        await service.refresh(tiomarkets)
+
+        operation = service.start(
+            service.prepare(nullpoint, ContainerAction.RESTART, "api")
+        )
+        await provider.started.wait()
+        assert service.is_busy(tiomarkets) is False
+        # Preparing an action for the other client must not raise or be
+        # redirected to the in-flight operation on the first client.
+        service.prepare(tiomarkets, ContainerAction.STOP, "api")
+        provider.finish.set()
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+        assert provider.mutations == [(nullpoint, ContainerAction.RESTART, "api")]
+
+        # Cached status is kept per client, not per SSH endpoint.
+        assert service.snapshots[nullpoint] is not service.snapshots[tiomarkets]
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_misconfigured_clients_pointing_at_the_same_remote_directory_still_conflict() -> (
+    None
+):
+    """If two client profiles are misconfigured to point at the identical
+    remote Compose directory/files, the existing route-based conflict guard
+    must still block concurrent mutations rather than silently diverging."""
+
+    async def check() -> None:
+        transport = Transport()
+        provider = Provider()
+        audit = Audit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        first = target(project="nullpoint-demo", compose_project="nullpoint")
+        other = target(project="tiomarkets", compose_project="tiomarkets")
+        service.configure({first, other})
+        await service.refresh(first)
+        await service.refresh(other)
+        service.start(service.prepare(first, ContainerAction.RESTART, "api"))
+        await provider.started.wait()
+        with pytest.raises(RemoteError, match="already active"):
+            service.prepare(other, ContainerAction.STOP, "api")
+        provider.finish.set()
+        await finish(service)
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_delayed_connection_for_a_switched_away_client_is_rejected_not_cached() -> None:
+    """A connection that resolves after the client was switched away from
+    must not be cached or attributed to any still-configured client."""
+
+    class DelayedTransport(Transport):
+        def __init__(self) -> None:
+            super().__init__()
+            self.release = asyncio.Event()
+
+        async def connect(self, settings):
+            await self.release.wait()
+            return await super().connect(settings)
+
+    async def check() -> None:
+        transport = DelayedTransport()
+        provider = Provider()
+        service = RemoteService(transport, provider, provider, Audit())
+        await service.initialize()
+        item = target(project="tiomarkets", compose_project="tiomarkets")
+        service.configure({item})
+        refresh_task = asyncio.create_task(service.refresh(item))
+        await asyncio.sleep(0)
+        service.configure(set())  # the client was switched away from
+        transport.release.set()
+        with pytest.raises(RemoteError, match="no longer available"):
+            await refresh_task
+        assert item not in service.snapshots
         await service.shutdown()
 
     asyncio.run(check())

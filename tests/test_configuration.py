@@ -56,6 +56,22 @@ def test_invalid_configurations(
     assert "fake-value" not in str(error.value)
 
 
+def test_application_launch_enabled_defaults_true_and_rejects_non_bool(
+    tmp_path: Path,
+) -> None:
+    content = EXAMPLE.read_text().replace(
+        "      tableplus:\n        bundle_id: com.tinyapp.TablePlus\n",
+        "      tableplus:\n        bundle_id: com.tinyapp.TablePlus\n"
+        "        enabled: false\n",
+        1,
+    )
+    config = load(tmp_path, content)
+    assert config.projects[0].launchers.tableplus.enabled is False
+    assert config.projects[0].launchers.pycharm.enabled is True
+    with pytest.raises(ConfigurationError, match="enabled"):
+        load(tmp_path, content.replace("enabled: false", "enabled: not-a-bool"))
+
+
 def test_phase_one_configuration_needs_no_new_fields(tmp_path: Path) -> None:
     content = EXAMPLE.read_text()
     start = content.index("    directory:")

@@ -93,6 +93,21 @@ class DesktopController(QObject):
         return self.can_select and self._history_ready and self._run_task is None
 
     @property
+    def sync_reason(self) -> str:
+        """Explain why Run sync is unavailable, or "" if it is available."""
+        if self.quitting:
+            return "DevFlow is shutting down."
+        if self.config is None:
+            return "Fix the configuration error above before running a sync."
+        if not (self.project and self.environment):
+            return "Select a project and environment."
+        if not self._history_ready:
+            return "Loading run history…"
+        if self._run_task is not None:
+            return "A sync is already running for this client."
+        return ""
+
+    @property
     def can_cancel(self) -> bool:
         return bool(
             self.run
@@ -261,6 +276,16 @@ class DesktopController(QObject):
             and self._launch_task is None
             and self.tools.launch_available(self.project, kind)
         )
+
+    def launch_reason(self, kind: LaunchKind) -> str:
+        """Explain why `kind` is unavailable, or "" if it is available."""
+        if self.quitting:
+            return "DevFlow is shutting down."
+        if not (self.config and self.project and self.environment):
+            return "Select a project and environment."
+        if self._launch_task is not None:
+            return "A launch is already in progress."
+        return self.tools.launch_reason(self.project, kind)
 
     def request_launch(self, kind: LaunchKind) -> None:
         if not self.launch_available(kind) or self.project is None:

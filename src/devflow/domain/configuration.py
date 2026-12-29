@@ -82,6 +82,7 @@ class LaunchKind(StrEnum):
 
 
 class ApplicationLaunch(ConfigModel):
+    enabled: Annotated[bool, Field(strict=True)] = True
     bundle_id: (
         Annotated[
             str, StringConstraints(pattern=r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")

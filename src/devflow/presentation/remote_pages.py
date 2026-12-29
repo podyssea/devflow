@@ -28,6 +28,32 @@ from devflow.presentation.components import label, page, panel
 from devflow.presentation.remote_controller import RemoteController
 
 
+def container_action_reason(remote: RemoteController) -> str:
+    """Explain why container actions are unavailable, or "" if available."""
+    target = remote.target
+    if target is None:
+        return "No remote environment is configured for this client."
+    if remote.closing:
+        return "DevFlow is shutting down."
+    if remote.service.audit_error:
+        return f"Blocked: {remote.service.audit_error}"
+    if remote.service.unresolved(target):
+        return (
+            "Blocked by an unresolved unknown outcome. "
+            "Acknowledge it before running another action."
+        )
+    if remote.service.active:
+        return "A remote operation is already in progress for this target."
+    if remote.reading:
+        return "Refreshing container status…"
+    snapshot = remote.service.snapshots.get(target)
+    if snapshot is None:
+        return "Connect and refresh container status before running an action."
+    if remote.service.freshness(target) != "Current":
+        return "Container status is stale. Refresh before running an action."
+    return ""
+
+
 def wrap_page(owner: QWidget, title: str) -> QVBoxLayout:
     root, content = page(title)
     outer = QVBoxLayout(owner)
@@ -89,6 +115,9 @@ class ContainersPage(QWidget):
             wrap=True,
         )
         grid.addWidget(self.scope)
+        self.action_reason = label("", role="muted", wrap=True)
+        self.action_reason.hide()
+        grid.addWidget(self.action_reason)
         service_actions = QHBoxLayout()
         project_actions = QHBoxLayout()
         self._service_buttons: list[QPushButton] = []
@@ -305,6 +334,9 @@ class ContainersPage(QWidget):
             if state is ConnectionState.CONNECTED
             else "Connect & refresh"
         )
+        self.connect_button.setToolTip(
+            "" if target else "No remote environment is configured for this client."
+        )
         self.disconnect_button.setEnabled(
             bool(
                 target
@@ -312,7 +344,15 @@ class ContainersPage(QWidget):
                 and not remote.service.active
             )
         )
+        self.disconnect_button.setToolTip(
+            "A remote operation is active for this target."
+            if target and remote.service.active
+            else ""
+        )
         self.browser_button.setEnabled(bool(remote.management_url))
+        self.browser_button.setToolTip(
+            "" if remote.management_url else "No management URL is configured."
+        )
         if (target, snapshot) != self._rendered:
             selected = (
                 self._selected_service()
@@ -361,10 +401,18 @@ class ContainersPage(QWidget):
             and not remote.closing
             and not remote.reading
         )
+        reason = container_action_reason(remote)
+        action_tooltip = reason or (
+            "" if selected else "Select a container row to choose its Compose service."
+        )
         for button in self._project_buttons:
             button.setEnabled(enabled)
+            button.setToolTip(reason)
         for button in self._service_buttons:
             button.setEnabled(enabled and bool(selected))
+            button.setToolTip(action_tooltip)
+        self.action_reason.setText(reason)
+        self.action_reason.setVisible(bool(reason))
         volume = bool(target and target.compose and target.compose.allow_volume_removal)
         self.remove.setVisible(volume)
         self.remove.setEnabled(enabled and volume)
@@ -497,14 +545,22 @@ class LogsPage(QWidget):
                     self.services.setCurrentIndex(index)
             remote.select_log_service(self.services.currentData())
         sub = remote.log
+        streaming = bool(sub and sub.active)
         self.start.setEnabled(
             bool(
-                services
-                and remote.state is ConnectionState.CONNECTED
-                and not (sub and sub.active)
+                services and remote.state is ConnectionState.CONNECTED and not streaming
             )
         )
-        self.stop.setEnabled(bool(sub and sub.active))
+        if streaming:
+            start_reason = "A log stream is already active."
+        elif not services:
+            start_reason = "Connect and refresh Compose status before streaming logs."
+        elif remote.state is not ConnectionState.CONNECTED:
+            start_reason = "Connect to SSH before streaming logs."
+        else:
+            start_reason = ""
+        self.start.setToolTip(start_reason)
+        self.stop.setEnabled(streaming)
         buffer = sub.buffer if sub else None
         search = self.search.text().casefold()
         identity = (buffer, buffer.revision if buffer else -1, search)

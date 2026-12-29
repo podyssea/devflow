@@ -57,19 +57,30 @@ class Dashboard(QWidget):
             row.addLayout(column, 1)
         target_layout.addLayout(row)
 
+        self.project_info = label("", role="muted", wrap=True)
+        self.project_info.hide()
+        target_layout.addWidget(self.project_info)
+
         actions = QHBoxLayout()
         self.run_button = QPushButton("Run sync")
         self.run_button.setObjectName("primary")
         self.cancel_button = QPushButton("Cancel sync")
-        self.status = label("Ready", name="status")
-        self.status.setAccessibleName("Current run status")
-        self.last_sync = label("Last sync: —", role="muted")
         actions.addWidget(self.run_button)
         actions.addWidget(self.cancel_button)
         actions.addStretch()
-        actions.addWidget(self.last_sync)
-        actions.addWidget(self.status)
         target_layout.addLayout(actions)
+
+        status_row = QHBoxLayout()
+        self.last_sync = label("Last sync: —", role="muted", wrap=True)
+        self.status = label("Ready", name="status")
+        self.status.setAccessibleName("Current run status")
+        status_row.addWidget(self.last_sync, 1)
+        status_row.addWidget(self.status)
+        target_layout.addLayout(status_row)
+
+        self.run_reason = label("", role="muted", wrap=True)
+        self.run_reason.hide()
+        target_layout.addWidget(self.run_reason)
 
         self.message = label("", role="alert", wrap=True)
         self.message.setTextInteractionFlags(
@@ -80,9 +91,6 @@ class Dashboard(QWidget):
         content.addWidget(target)
 
         tools, tools_layout = panel()
-        tools_row = QHBoxLayout()
-        tools_layout.addLayout(tools_row)
-        git_column = QVBoxLayout()
         git_header = QHBoxLayout()
         git_header.addWidget(label("Git status", name="sectionTitle"))
         git_header.addStretch()
@@ -90,20 +98,18 @@ class Dashboard(QWidget):
         self.git_refresh.setAccessibleName("Refresh Git status")
         self.git_refresh.clicked.connect(self.git_requested.emit)
         git_header.addWidget(self.git_refresh)
-        git_column.addLayout(git_header)
+        tools_layout.addLayout(git_header)
         self.git_branch = label("—")
         self.git_branch.setTextInteractionFlags(
             Qt.TextInteractionFlag.TextSelectableByMouse
         )
         self.git_summary = label("", role="muted", wrap=True)
-        git_column.addWidget(self.git_branch)
-        git_column.addWidget(self.git_summary)
-        tools_row.addLayout(git_column, 1)
-        tools_row.addSpacing(16)
+        tools_layout.addWidget(self.git_branch)
+        tools_layout.addWidget(self.git_summary)
 
-        launch_column = QVBoxLayout()
-        launch_column.addWidget(label("Open in", name="sectionTitle"))
+        tools_layout.addWidget(label("Open in", name="sectionTitle"))
         launch_actions = QHBoxLayout()
+        launch_actions.setSpacing(8)
         self.launch_buttons: dict[LaunchKind, QPushButton] = {}
         for kind, title in LAUNCH_LABELS.items():
             button = QPushButton(title)
@@ -112,11 +118,13 @@ class Dashboard(QWidget):
             )
             self.launch_buttons[kind] = button
             launch_actions.addWidget(button)
-        launch_column.addLayout(launch_actions)
+        tools_layout.addLayout(launch_actions)
+        self.launch_notes = label("", role="muted", wrap=True)
+        self.launch_notes.hide()
+        tools_layout.addWidget(self.launch_notes)
         self.launch_feedback = label("", role="muted", wrap=True)
         self.launch_feedback.hide()
-        launch_column.addWidget(self.launch_feedback)
-        tools_row.addLayout(launch_column)
+        tools_layout.addWidget(self.launch_feedback)
         content.addWidget(tools)
         self.remote_info = label("", role="muted", wrap=True)
         self.remote_info.hide()
@@ -174,6 +182,34 @@ class Dashboard(QWidget):
                 self.environment.setCurrentIndex(
                     self.environment.findData(controller.environment.id)
                 )
+        self._show_project_info(controller)
+
+    def _show_project_info(self, controller: DesktopController) -> None:
+        project = controller.project
+        environment = controller.environment
+        lines: list[str] = []
+        if project is not None:
+            repository = project.git_directory or project.directory
+            lines.append(
+                f"Repository: {repository}"
+                if repository
+                else "Repository: Not configured for this client."
+            )
+        if environment is not None:
+            remote_bits = []
+            if environment.ssh:
+                remote_bits.append(f"SSH {environment.ssh.hostname}")
+            if environment.compose:
+                remote_bits.append(
+                    f"Compose project {environment.compose.project_name}"
+                )
+            lines.append(
+                f"Environment: {environment.name} · {' · '.join(remote_bits)}"
+                if remote_bits
+                else f"Environment: {environment.name} · No remote configured"
+            )
+        self.project_info.setText("\n".join(lines))
+        self.project_info.setVisible(bool(lines))
 
     def show_controls(self, controller: DesktopController) -> None:
         self.project.setEnabled(controller.can_select)
@@ -186,6 +222,10 @@ class Dashboard(QWidget):
         self.last_sync.setText(
             f"Last sync: {outcome.value.title() if outcome else '—'}"
         )
+        reason = controller.sync_reason
+        self.run_button.setToolTip(reason)
+        self.run_reason.setText(reason)
+        self.run_reason.setVisible(bool(reason) and not controller.can_run)
         message = controller.message
         if not message and controller.run and not controller.run_error:
             message = controller.run.run.diagnostic or ""
@@ -230,15 +270,16 @@ class Dashboard(QWidget):
         self.remote_info.setText(text)
 
     def show_launch(self, controller: DesktopController) -> None:
+        notes = []
         for kind, button in self.launch_buttons.items():
-            button.setEnabled(controller.launch_available(kind))
-            configured = bool(
-                controller.project
-                and controller.tools.launch_available(controller.project, kind)
-            )
-            button.setToolTip(
-                "" if configured else "Configure this launcher for the project."
-            )
+            available = controller.launch_available(kind)
+            button.setEnabled(available)
+            reason = controller.launch_reason(kind)
+            button.setToolTip(reason)
+            if reason and (not available or kind is LaunchKind.TABLEPLUS):
+                notes.append(f"{LAUNCH_LABELS[kind]}: {reason}")
+        self.launch_notes.setText(" · ".join(notes))
+        self.launch_notes.setVisible(bool(notes))
         self.launch_feedback.setText(controller.launch_message)
         self.launch_feedback.setVisible(bool(controller.launch_message))
         self.launch_feedback.setProperty(
