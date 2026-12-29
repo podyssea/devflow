@@ -5,6 +5,8 @@ description = "Local-first developer workflow dashboard for macOS"
 readme = "README.md"
 requires-python = ">=3.12"
 dependencies = [
+    "asyncssh[bcrypt]>=2.20,<3",
+    "keyring>=25,<26",
     "pydantic>=2.10,<3",
     "pyside6-essentials>=6.8,<7",
     "pyyaml>=6.0.2,<7",

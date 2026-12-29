@@ -7,16 +7,19 @@ from PySide6.QtWidgets import (
     QListWidgetItem,
     QMainWindow,
     QMessageBox,
+    QPushButton,
     QStackedWidget,
     QStyle,
     QVBoxLayout,
     QWidget,
 )
 
+from devflow.domain.remote import OperationStatus
 from devflow.presentation.components import label
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import Dashboard
 from devflow.presentation.pages import HistoryPage, SettingsPage
+from devflow.presentation.remote_pages import ContainersPage, LogsPage, operation_text
 
 
 class MainWindow(QMainWindow):
@@ -46,11 +49,17 @@ class MainWindow(QMainWindow):
         self.navigation = QListWidget()
         self.navigation.setAccessibleName("Navigation")
         self.navigation.setObjectName("navigation")
-        for title, icon in (
+        entries = [
             ("Dashboard", QStyle.StandardPixmap.SP_ComputerIcon),
             ("Run history", QStyle.StandardPixmap.SP_FileDialogDetailedView),
             ("Settings", QStyle.StandardPixmap.SP_FileDialogContentsView),
-        ):
+        ]
+        if controller.remote is not None:
+            entries[1:1] = [
+                ("Containers", QStyle.StandardPixmap.SP_DirIcon),
+                ("Logs", QStyle.StandardPixmap.SP_FileIcon),
+            ]
+        for title, icon in entries:
             self.navigation.addItem(
                 QListWidgetItem(self.style().standardIcon(icon), title)
             )
@@ -61,9 +70,30 @@ class MainWindow(QMainWindow):
         self.history = HistoryPage()
         self.settings = SettingsPage(controller.sync.configuration_path)
         self._pages = QStackedWidget()
-        for widget in (self.dashboard, self.history, self.settings):
+        pages = [self.dashboard, self.history, self.settings]
+        if controller.remote is not None:
+            remote = controller.remote
+            self.containers = ContainersPage(remote)
+            self.logs = LogsPage(remote)
+            pages[1:1] = [self.containers, self.logs]
+        for widget in pages:
             self._pages.addWidget(widget)
-        layout.addWidget(self._pages, 1)
+        main = QVBoxLayout()
+        main.setSpacing(0)
+        main.addWidget(self._pages, 1)
+        layout.addLayout(main, 1)
+        if controller.remote is not None:
+            footer = QHBoxLayout()
+            footer.setContentsMargins(28, 0, 28, 12)
+            self.remote_operation = label("", role="muted", wrap=True)
+            self.cancel_remote = QPushButton("Cancel remote observation")
+            self.cancel_remote.clicked.connect(controller.remote.cancel_operation)
+            self.cancel_remote.hide()
+            footer.addWidget(self.remote_operation, 1)
+            footer.addWidget(self.cancel_remote)
+            main.addLayout(footer)
+            controller.remote.changed.connect(self._show_remote)
+            self._show_remote()
         self.navigation.currentRowChanged.connect(self._pages.setCurrentIndex)
         self.navigation.setCurrentRow(0)
 
@@ -134,6 +164,29 @@ class MainWindow(QMainWindow):
 
     def _show_selection(self) -> None:
         self.dashboard.show_selection(self._controller)
+        if remote := self._controller.remote:
+            remote.select(
+                self._controller.config,
+                self._controller.project,
+                self._controller.environment,
+            )
+
+    def _show_remote(self) -> None:
+        remote = self._controller.remote
+        if remote is None:
+            return
+        self.dashboard.show_remote(remote)
+        operation = remote.service.latest_operation
+        self.remote_operation.setText(operation_text(remote))
+        self.remote_operation.setVisible(operation is not None)
+        self.cancel_remote.setVisible(
+            bool(
+                operation
+                and operation.status is OperationStatus.RUNNING
+                and not remote.closing
+            )
+        )
+        self.cancel_remote.setEnabled(bool(operation and not operation.cancelling))
 
     def _show_controls(self) -> None:
         self.dashboard.show_controls(self._controller)

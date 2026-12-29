@@ -19,7 +19,10 @@ PRIVATE_KEY_END = re.compile(r"-----END [^-\r\n]*PRIVATE KEY-----")
 class StreamRedactor:
     """Hold complete lines so a split credential is never emitted in pieces."""
 
-    def __init__(self) -> None:
+    def __init__(self, secrets: tuple[str, ...] = ()) -> None:
+        self._secrets = tuple(
+            sorted({value for value in secrets if value}, key=len, reverse=True)
+        )
         self._pending = bytearray()
         self._key_block = False
         self._hidden = False
@@ -53,4 +56,6 @@ class StreamRedactor:
         if match := PRIVATE_KEY_START.search(line):
             self._key_block = not bool(PRIVATE_KEY_END.search(line, match.end()))
             return "[Private key redacted]"
+        for value in self._secrets:
+            line = line.replace(value, "[redacted]")
         return SENSITIVE.sub("[redacted]", line)

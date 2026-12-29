@@ -1,0 +1,127 @@
+# DevFlow
+
+DevFlow is a local-first macOS desktop and menu bar app for developer workflows. It runs configured local syncs, streams output, records history in SQLite, and brings Git status and app launch actions into the dashboard. The example uses synthetic data and runs entirely on your Mac.
+
+## Install and launch
+
+From the repository root, with [uv](https://docs.astral.sh/uv/) installed:
+
+```sh
+uv sync
+```
+
+Set up the synthetic configuration in a fresh temporary directory and launch the app:
+
+```sh
+devflow_data="$(mktemp -d "${TMPDIR:-/tmp}/devflow-demo.XXXXXX")"
+cp examples/config.example.yaml "$devflow_data/config.yaml"
+cp examples/sync_fixture.sh "$devflow_data/sync_fixture.sh"
+mkdir "$devflow_data/sample-project"
+git -C "$devflow_data/sample-project" init -b demo
+export DEVFLOW_DATA_DIR="$devflow_data"
+uv run python -m devflow
+```
+
+The example creates a disposable Git repository. The **Git status** card shows an actionable message if Git is unavailable, and the sync fixture still works. Relaunch from the same terminal to see the same history. To keep the example in the default application data directory, use the commands below. The copy commands preserve any existing files with the same names.
+
+```sh
+unset DEVFLOW_DATA_DIR
+devflow_data="$HOME/Library/Application Support/DevFlow"
+mkdir -p "$devflow_data"
+cp -n examples/config.example.yaml "$devflow_data/config.yaml"
+cp -n examples/sync_fixture.sh "$devflow_data/sync_fixture.sh"
+uv run python -m devflow
+```
+
+## Configuration and local data
+
+- **Default directory** `~/Library/Application Support/DevFlow/`. Set `DEVFLOW_DATA_DIR` to an absolute path outside the repository to use a separate configuration and history.
+- **Configuration** `config.yaml` uses `schema_version: 1`. Each project, environment, and workflow has a stable ID. Environment IDs are unique within each project. An environment's `sync_workflow` points to a workflow ID.
+- **Command settings** The `local_command` step accepts `executable`, `args`, `working_directory`, and `timeout_seconds`. Working directories are relative to the YAML directory unless absolute. The executable and arguments run in that directory. Edit the YAML and use **Settings → Reload configuration**. Use trusted, local scripts and keep credentials out of configuration and arguments. Set `destructive: true` on workflows with destructive effects to require confirmation. The included fixture only prints progress and waits.
+- **Runtime files** `history.sqlite3` stores run metadata, exit codes, and redacted diagnostics. `devflow.lock` limits the data directory to one open instance. Live output stays in bounded memory and clears when the next run starts or DevFlow quits.
+
+## Menu bar and lifecycle
+
+The DevFlow menu bar icon shows the selected project and environment and the current sync status. Use it to start or cancel a sync, open DevFlow or Settings, or quit. The menu bar and Dashboard share one sync. You can change selections during a run. The live output and Cancel action stay tied to the original target, which is shown next to the output and in the menu bar while the run is active.
+
+Closing the main window hides it and keeps the menu bar available. An active sync continues. **Quit DevFlow**, including the app's quit shortcut, requests cancellation, waits for local process cleanup and the history write, and then exits. If the menu bar is unavailable, closing the window follows the quit path so DevFlow remains reachable.
+
+## Local Git and launch actions
+
+- Set `directory` on a project for its local folder. `git_directory` optionally selects a separate repository. Both are relative to the YAML directory unless absolute. The Dashboard refreshes Git on project changes, on window activation, and when you click **Refresh**. Git status is read-only and counts working-tree modifications, staged changes, and untracked files separately. A file can count as both modified and staged.
+- Under a project's `launchers`, use the optional keys `pycharm`, `tableplus`, `finder`, and `terminal`. Each can specify a `bundle_id` or `application_path`, a local `target_path`, and an `args` list. Finder, Terminal, and PyCharm use the project directory by default. TablePlus is enabled when explicitly configured. A TablePlus action may submit a local document or start the app without a document. Keep credentials and database URLs out of launcher settings.
+- Launchers submit an open request to macOS. An accepted request is confirmation from macOS, with the project or profile outcome left to the target app. Check that app for trust, login, or document prompts.
+- Configuration remains at schema version 1. Existing Phase 1 files can omit the new fields and continue to run syncs.
+
+## Verify the desktop and menu bar
+
+1. Launch the synthetic example. Check that **Sample Studio / Sandbox** appears in the native menu bar and the Dashboard shows the `demo` branch with a clean working tree.
+2. Select **Run Sync** from the menu bar. Close the window while the sync is running, restore it using **Open DevFlow**, and confirm **Succeeded** in the Dashboard and **Run history**.
+3. Start **Cancellation demo**, then select **Sandbox**. Confirm that the active run still shows **Cancellation demo** and cancel it from the menu bar. Start a second cancellation fixture and use **Quit DevFlow**. Relaunch and verify both runs are recorded as **Cancelled**.
+4. Create an untracked test file in the disposable repository while the window is hidden. Restore DevFlow and check the Git counts. Use **Finder** to open the synthetic project folder. Use a configured local test document for an external editor and check the app after the open request.
+5. Run **Failure demo** and **Timeout demo**. Verify that exit code 7, redacted output, and the timeout diagnostic still appear. Set `schema_version` to `99` temporarily and reload in **Settings** to verify the version error. Restore `1` and reload.
+6. Check the dashboard and history in both macOS appearances. Tab through the selectors and buttons to check focus and keyboard operation.
+
+## Run the synthetic remote demonstration
+
+```sh
+uv sync
+uv run python examples/remote_demo.py
+```
+
+The example launches DevFlow with a disposable loopback SSH server, ephemeral keys, a local management page, and an in-memory Compose fixture. The fixture runs no Docker or shell commands. Choose **Sample Studio / Remote sandbox**, then open **Containers → Connect & refresh**. The `api` service has two replicas and `worker` starts stopped. Start or stop a service and check the refreshed status. **Open management** opens the loopback fixture in your default browser. In **Logs**, follow `api` and inspect the synthetic exception alongside the redacted output. Quit DevFlow from its menu to shut down the fixture and remove the temporary data.
+
+## Configure an SSH environment
+
+SSH, Compose, logs, and the management link are optional additions to YAML schema version 1. Existing project and environment IDs and their local workflows work as before. Example environment fields:
+
+```yaml
+id: remote-demo
+name: Remote demo
+sync_workflow: sync-demo
+ssh:
+  hostname: demo.example.invalid
+  port: 2222
+  username: developer
+  known_hosts: ./known_hosts
+  auth: agent
+  connect_timeout: 10
+  command_timeout: 30
+compose:
+  executable: docker compose
+  directory: /srv/isolated-demo
+  files: [compose.yaml]
+  project_name: devflow-demo
+  allow_volume_removal: false
+logs:
+  tail: 100
+management_url: https://demo.example.invalid/containers
+```
+
+- **Host enrollment.** Obtain the host public key and its expected SHA-256 fingerprint through an independently trusted source. Check the public key with `ssh-keygen -lf host-public-key.pub -E sha256`. After the fingerprint matches, add the public key to the configured OpenSSH `known_hosts` file for the exact hostname, or `[hostname]:port` for a non-default port. DevFlow rejects unknown, changed, and revoked keys. Follow the same independent verification process for rotation. Local SSH file paths are relative to the YAML directory unless absolute.
+- **Authentication.** `auth: agent` uses keys from the local socket pointed to by `SSH_AUTH_SOCK`. For `auth: key_file`, set `key_file` to an existing private key path. For a passphrase-protected key, set `passphrase_ref` to an account name and use `uv run keyring set 'DevFlow SSH' YOUR_REFERENCE` to enter the passphrase interactively. DevFlow reads the macOS Keychain directly and keeps credentials and key contents out of configuration and history.
+- **Compose.** Choose `docker compose` or `docker-compose`. Optional `binary` sets an absolute executable path on the remote host. The remote `directory` must be absolute. Relative Compose file paths are resolved in that directory. DevFlow uses the target account's Docker daemon and requires permission to run Compose there. Validate the daemon, executable, project name, file permissions, and CLI capabilities in an isolated environment before adopting a real target.
+- **Operations.** Project and service start use detached Compose up without rebuilding images or recreating existing containers. Stop leaves containers in place. Service restart uses Compose restart. Volume removal is a separate opt-in action with explicit permanent data-loss confirmation. It is disabled in the default configuration and demo. The normal controls preserve volumes.
+- **Freshness and cancellation.** The Containers page shows the timestamp of the last successful observation. A disconnect or old observation makes it stale. Read-only monitoring can reconnect with up to three backoff attempts per outage. A dispatched mutation is never automatically retried. Cancelling observation does not confirm the remote process stopped. After an unknown outcome, refresh status and independently verify the previous command has ended before acknowledging it in Containers. The audit entry retains the unknown outcome.
+- **Logs.** Streams stay in memory and are scoped to one environment and service. Clear local removes the local display. Search and copy operate on redacted output. Older records are discarded at the buffer limit. An oversized line can suppress its stream until it is restarted so partial secrets are not emitted. Traceback parsing is deterministic and recognizes ordinary Python stacks and common chained exceptions.
+
+## Development checks
+
+```sh
+uv sync
+uv run pytest
+uv run ruff check .
+uv run ruff format --check .
+```
+
+## Current limits
+
+The dashboard and menu bar monitor one sync at a time. Each workflow runs one local command. The example simulates progress. History tracks runs rather than individual files. Cancellation cleans up processes in the launched process group. A subprocess that creates its own session can outlive that group. Startup marks active history from an unexpected shutdown as **Interrupted**, since DevFlow cannot verify the prior process's outcome.
+
+Output redaction covers common labeled secrets, authentication headers, URL credentials, and private key blocks. It suppresses the rest of a stream after an oversized line. Arbitrary unlabeled values cannot reliably be identified as secrets. Scripts must handle sensitive output appropriately.
+
+The native app was tested on Apple silicon. Minimum supported macOS version and Intel support remain open. See [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) for later phases.
+
+### Remote verification limits
+
+The synthetic demo verifies actual SSH transport with virtual Compose services. Docker CLI and Compose version commands can be checked independently of a daemon. The older Compose status fallback needs verification against a disposable legacy installation before adoption. Remote command cancellation and application quit close local SSH channels. A remote process may continue after the channel closes.

@@ -1,0 +1,1007 @@
+diff --git a/README.md b/README.md
+index 18233d3..7eedc73 100644
+--- a/README.md
++++ b/README.md
+@@ -101,6 +101,7 @@ management_url: https://demo.example.invalid/containers
+ - **Host enrollment.** Obtain the host public key and its expected SHA-256 fingerprint through an independently trusted source. Check the public key with `ssh-keygen -lf host-public-key.pub -E sha256`. After the fingerprint matches, add the public key to the configured OpenSSH `known_hosts` file for the exact hostname, or `[hostname]:port` for a non-default port. DevFlow rejects unknown, changed, and revoked keys. Follow the same independent verification process for rotation. Local SSH file paths are relative to the YAML directory unless absolute.
+ - **Authentication.** `auth: agent` uses keys from the local socket pointed to by `SSH_AUTH_SOCK`. For `auth: key_file`, set `key_file` to an existing private key path. For a passphrase-protected key, set `passphrase_ref` to an account name and use `uv run keyring set 'DevFlow SSH' YOUR_REFERENCE` to enter the passphrase interactively. DevFlow reads the macOS Keychain directly and keeps credentials and key contents out of configuration and history.
+ - **Compose.** Choose `docker compose` or `docker-compose`. Optional `binary` sets an absolute executable path on the remote host. The remote `directory` must be absolute. Relative Compose file paths are resolved in that directory. DevFlow uses the target account's Docker daemon and requires permission to run Compose there. Validate the daemon, executable, project name, file permissions, and CLI capabilities in an isolated environment before adopting a real target.
++- **Status compatibility.** DevFlow reads `ps --help` and uses `ps --all --format json` when both options are supported. Standalone Compose installations that advertise only quiet status use `ps -q`. DevFlow validates the returned IDs and requests only the state, name, Compose service and project labels, and optional health of those containers. Configured services remain visible when they have no containers. If a listed container disappears, DevFlow repeats the listing and inspection once. Failed or incomplete observations keep the last successful status stale, or show status as unavailable if no observation has succeeded.
+ - **Operations.** Start uses `up --detach --no-recreate --no-build`. Stop leaves containers in place. Restart uses Compose restart and leaves existing images in place. Configuration changes may require recreation, which is outside the current controls. Ordinary lifecycle actions preserve volumes. The Containers summary counts services. Each table row represents a container instance when one exists. Service actions apply to the selected service and its replicas, as shown before dispatch. Volume removal is a separate opt-in action with an explicit data-loss confirmation and stays disabled in the default configuration and demo.
+ - **Freshness and cancellation.** The Containers page shows the timestamp of the last successful observation. A disconnect or old observation makes it stale. Read-only monitoring can reconnect with up to three backoff attempts per outage. A dispatched mutation is never automatically retried. Cancelling observation does not confirm the remote process stopped. After an unknown outcome, restart protection remains in effect. Refresh the original target and independently verify the previous command has ended before acknowledging it in Containers. Fresh status shows observed state and cannot establish whether the command completed or is still running. DevFlow blocks acknowledgement when it sees ongoing work or cannot verify the original target. The acknowledgement is stored separately and the audit entry retains its original outcome.
+ - **Logs.** Streams stay in memory and are scoped to one environment and service. Clear local removes the local display. Search and copy operate on redacted output. Older records are discarded at the buffer limit. An oversized line can suppress its stream until it is restarted so partial secrets are not emitted. Traceback parsing is deterministic and recognizes ordinary Python stacks and common chained exceptions.
+@@ -132,4 +133,4 @@ The native app was tested on Apple silicon. Minimum supported macOS version and
+ 
+ ### Remote verification limits
+ 
+-The synthetic demo verifies actual SSH transport with virtual Compose services. Docker CLI and Compose version commands can be checked independently of a daemon. The older Compose status fallback needs verification against a disposable legacy installation before adoption. Remote command cancellation and application quit close local SSH channels. A remote process may continue after the channel closes.
++The synthetic demo verifies actual SSH transport with virtual Compose services. The legacy status path is covered by synthetic responses based on discovery of standalone Compose 1.23.1 with Docker 20.10.17. The new provider path still needs an approved read-only check on that installation before adoption. Quiet status can report only the IDs that the installed Compose command returns. An empty quiet result therefore confirms an empty listing, with no promise that other Compose releases include stopped containers. Combined-service logs and project-wide restart remain outside the current controls. Remote command cancellation and application quit close local SSH channels. A remote process may continue after the channel closes.
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index c2e67ac..12fd373 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -59,6 +59,10 @@ Container observations carry their last refresh time. A disconnected target, fai
+ 
+ The Compose adapter separates service discovery from individual container status and only exposes typed lifecycle actions. Streams have their own bounded, redacted buffer. The parser keeps tracebacks separate by log source and preserves nearby output. Stream switching clears the previous view and stops its subscription. The browser link opens a validated HTTP(S) URL.
+ 
++The adapter selects a status command from the options advertised by `ps --help`. It caches capabilities for up to 32 SSH session and Compose route pairs, including the configured executable, working directory, ordered files and project. A different session or route probes again. A recognized rejection of an advertised option or a guarded Docker daemon mismatch invalidates the entry. The current refresh fails and the next refresh probes again. Other command failures follow the ordinary error path. The SSH adapter exposes typed hints for recognized errors without returning raw stderr.
++
++The structured path uses JSON when Compose advertises both `--all` and `--format`. Quiet status validates the complete list before issuing container-scoped inspections. Inspections collect only fields needed to identify the project and service and display state and health. A missing-container response naming a listed ID triggers one complete retry. A failed retry or malformed response leaves any prior successful snapshot stale. Standalone Compose status carries no daemon identity because a separate Docker CLI may resolve a different daemon. This keeps acknowledgement of unknown operations subject to the existing identity requirements.
++
+ ## Decisions and assumptions to validate
+ 
+ | Before | Open decision or assumption | Evidence needed |
+diff --git a/examples/remote_demo.py b/examples/remote_demo.py
+index 21ef0e9..5d0a49b 100644
+--- a/examples/remote_demo.py
++++ b/examples/remote_demo.py
+@@ -54,6 +54,11 @@ class DemoCompose:
+             args = tokens[len(prefix) :]
+             if args == ["config", "--services"]:
+                 process.stdout.write("\n".join(SERVICES) + "\n")
++            elif args == ["ps", "--help"]:
++                process.stdout.write(
++                    "Options:\n  -a, --all       Show all containers\n"
++                    "      --format string   Format output\n  -q, --quiet     Show IDs\n"
++                )
+             elif args == ["ps", "--all", "--format", "json"]:
+                 rows = [
+                     {
+diff --git a/src/devflow/integrations/compose.py b/src/devflow/integrations/compose.py
+index ce9d4ab..e7a678a 100644
+--- a/src/devflow/integrations/compose.py
++++ b/src/devflow/integrations/compose.py
+@@ -1,16 +1,19 @@
+ import json
+ import re
+ import shlex
++from collections import OrderedDict
+ from collections.abc import Callable
+ from datetime import UTC, datetime
+ from pathlib import PurePosixPath
+ 
+ from devflow.domain.remote import (
++    ComposeSettings,
+     ContainerAction,
+     Instance,
+     LogRecord,
+     RemoteTarget,
+     Snapshot,
++    SSHSettings,
+ )
+ from devflow.integrations.remote_contracts import RemoteConnection, RemoteError
+ 
+@@ -18,6 +21,23 @@ SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+ CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}\Z")
+ DAEMON_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,127}\Z")
+ DAEMON_MISMATCH_EXIT = 75
++CAPABILITY_CACHE_LIMIT = 32
++STATUS_STATES = frozenset(
++    ("created", "running", "paused", "restarting", "removing", "exited", "dead")
++)
++STATUS_OPTION = re.compile(
++    r"^\s*(?:(-[A-Za-z])(?:,\s*(--[a-z][a-z-]*))?|(--[a-z][a-z-]*))(?=[\s=]|$)"
++)
++LEGACY_STATUS_TEMPLATE = (
++    '{"Service":{{json (index .Config.Labels "com.docker.compose.service")}},'
++    '"Project":{{json (index .Config.Labels "com.docker.compose.project")}},'
++    '"Name":{{json .Name}},"State":{{json .State.Status}}}'
++)
++LEGACY_HEALTH_TEMPLATE = (
++    "{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}"
++)
++
++type StatusRoute = tuple[int, SSHSettings, ComposeSettings]
+ LOG_PREFIX = re.compile(r"^(?P<source>[A-Za-z0-9_.-]+)\s+\| ?(?P<body>.*)$")
+ TIMESTAMP = re.compile(
+     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))\s"
+@@ -59,6 +79,32 @@ def compose_command(
+     return f"cd {shlex.quote(str(directory))} && {command}"
+ 
+ 
++def _health(value: object) -> str | None:
++    if value is None or value in ("", "none", "unknown"):
++        return None
++    if value in ("healthy", "unhealthy", "starting"):
++        return str(value)
++    raise RemoteError("Compose returned invalid container health information.")
++
++
++def _instance(row: dict[str, object], *, health: object = None) -> Instance:
++    service, name, state = row["Service"], row["Name"], row["State"]
++    if (
++        not isinstance(service, str)
++        or not isinstance(name, str)
++        or not isinstance(state, str)
++    ):
++        raise RemoteError("Compose returned incomplete container status.")
++    if state not in STATUS_STATES:
++        raise RemoteError("Compose returned an invalid container state.")
++    return Instance(
++        service_name(service),
++        service_name(name.removeprefix("/")),
++        state,
++        _health(health),
++    )
++
++
+ def parse_instances(raw: bytes) -> tuple[Instance, ...]:
+     try:
+         raw = raw.strip()
+@@ -68,21 +114,33 @@ def parse_instances(raw: bytes) -> tuple[Instance, ...]:
+             rows = json.loads(raw)
+         else:
+             rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+-        return tuple(
+-            Instance(
+-                service=service_name(row["Service"]),
+-                name=service_name(row["Name"]),
+-                state=service_name(row["State"]),
+-                health=service_name(row["Health"]) if row.get("Health") else None,
+-            )
+-            for row in rows
+-        )
+-    except (ValueError, KeyError, TypeError):
++        return tuple(_instance(row, health=row.get("Health")) for row in rows)
++    except (ValueError, KeyError, TypeError, AttributeError):
+         raise RemoteError(
+             "Compose returned an unsupported container status format."
+         ) from None
+ 
+ 
++def _status_options(help_output: bytes) -> tuple[str, ...]:
++    try:
++        help_text = help_output.decode()
++    except UnicodeError:
++        raise RemoteError("Compose returned unreadable status options.") from None
++    flags: set[str] = set()
++    for line in help_text.splitlines():
++        if declaration := STATUS_OPTION.match(line):
++            flags.update(flag for flag in declaration.groups() if flag)
++    if {"--all", "--format"} <= flags:
++        return ("--all", "--format", "json")
++    quiet = "-q" if "-q" in flags else "--quiet" if "--quiet" in flags else None
++    if quiet is None:
++        raise RemoteError(
++            "Compose did not advertise a supported container status format."
++        )
++    include_all = "--all" if "--all" in flags else "-a" if "-a" in flags else None
++    return (quiet, include_all) if include_all else (quiet,)
++
++
+ def parse_log(source: str, line: str) -> LogRecord:
+     if prefix := LOG_PREFIX.match(line):
+         source = prefix["source"][:128]
+@@ -98,6 +156,26 @@ def parse_log(source: str, line: str) -> LogRecord:
+ 
+ 
+ class DockerCompose:
++    def __init__(self) -> None:
++        # Retain the connection with each entry so a recycled id cannot reuse its options.
++        self._status_capabilities: OrderedDict[
++            StatusRoute, tuple[RemoteConnection, tuple[str, ...]]
++        ] = OrderedDict()
++
++    async def _capabilities(
++        self, route: StatusRoute, target: RemoteTarget, connection: RemoteConnection
++    ) -> tuple[str, ...]:
++        if entry := self._status_capabilities.get(route):
++            self._status_capabilities.move_to_end(route)
++            return entry[1]
++        options = _status_options(
++            await connection.capture(compose_command(target, "ps", "--help"))
++        )
++        self._status_capabilities[route] = (connection, options)
++        if len(self._status_capabilities) > CAPABILITY_CACHE_LIMIT:
++            self._status_capabilities.popitem(last=False)
++        return options
++
+     async def _daemon_id(
+         self, target: RemoteTarget, connection: RemoteConnection
+     ) -> str | None:
+@@ -106,18 +184,23 @@ class DockerCompose:
+             # A separate Docker CLI may resolve a different daemon than standalone Compose.
+             return None
+         probe = shlex.join([settings.binary or "docker", "info", "--format", "{{.ID}}"])
++        output = await connection.capture(
++            f"cd {shlex.quote(settings.directory)} && {probe}"
++        )
+         try:
+-            output = await connection.capture(
+-                f"cd {shlex.quote(settings.directory)} && {probe}"
+-            )
+             identifier = output.decode("ascii").strip()
+-        except (RemoteError, UnicodeError):
++        except UnicodeError:
+             return None
+         return identifier if DAEMON_ID.fullmatch(identifier) else None
+ 
+     async def status(
+         self, target: RemoteTarget, connection: RemoteConnection
+     ) -> Snapshot:
++        settings = target.compose
++        if settings is None:
++            raise RemoteError("Compose is not configured for this environment.")
++        route = (id(connection), target.ssh, settings)
++        options = await self._capabilities(route, target, connection)
+         discovered = await connection.capture(
+             compose_command(target, "config", "--services")
+         )
+@@ -131,58 +214,107 @@ class DockerCompose:
+             )
+         except UnicodeError:
+             raise RemoteError("Compose returned invalid service output.") from None
+-        daemon_id = await self._daemon_id(target, connection)
++
++        structured = "--format" in options
++        daemon_id = await self._daemon_id(target, connection) if structured else None
+         try:
+-            raw = await connection.capture(
+-                compose_command(
+-                    target, "ps", "--all", "--format", "json", expected_daemon=daemon_id
++            if structured:
++                raw = await connection.capture(
++                    compose_command(target, "ps", *options, expected_daemon=daemon_id)
+                 )
+-            )
++                instances = parse_instances(raw)
++            else:
++                instances = await self._legacy_status(target, connection, options)
+         except RemoteError as error:
+             if daemon_id is not None and error.exit_code == DAEMON_MISMATCH_EXIT:
++                self._status_capabilities.pop(route, None)
+                 raise RemoteError(
+                     "Docker daemon changed during the status refresh. Refresh again."
+                 ) from None
+-            if error.exit_code is None:
+-                raise
+-            if target.compose is None or target.compose.executable != "docker-compose":
+-                raise
+-            raw = await self._legacy_status(target, connection)
+-        instances = tuple(
+-            item for item in parse_instances(raw) if item.service in services
++            if error.unsupported_option in options and not error.transient:
++                self._status_capabilities.pop(route, None)
++                raise RemoteError(
++                    "Compose rejected a reported status option. Refresh to detect its options again."
++                ) from None
++            raise
++
++        return Snapshot(
++            services,
++            tuple(item for item in instances if item.service in services),
++            datetime.now(UTC),
++            daemon_id,
+         )
+-        return Snapshot(services, instances, datetime.now(UTC), daemon_id)
+ 
+     async def _legacy_status(
+-        self, target: RemoteTarget, connection: RemoteConnection
+-    ) -> bytes:
+-        raw_ids = await connection.capture(compose_command(target, "ps", "-q", "--all"))
+-        try:
+-            ids = raw_ids.decode("ascii").split()
+-        except UnicodeError:
+-            raise RemoteError(
+-                "Legacy Compose returned invalid container IDs."
+-            ) from None
+-        if not ids:
+-            return b""
+-        if len(ids) > 1024 or any(CONTAINER_ID.fullmatch(item) is None for item in ids):
+-            raise RemoteError(
+-                "Legacy Compose returned invalid or excessive container IDs."
+-            )
+-        template = (
+-            '{"Service":{{json (index .Config.Labels "com.docker.compose.service")}},'
+-            '"Name":{{json (printf "%.128s" .Name)}},'
+-            '"State":{{json .State.Status}},'
+-            '"Health":{{if .State.Health}}{{json .State.Health.Status}}{{else}}null{{end}}}'
++        self,
++        target: RemoteTarget,
++        connection: RemoteConnection,
++        options: tuple[str, ...],
++    ) -> tuple[Instance, ...]:
++        for _ in range(2):
++            raw_ids = await connection.capture(compose_command(target, "ps", *options))
++            try:
++                ids = raw_ids.decode("ascii").split()
++            except UnicodeError:
++                raise RemoteError(
++                    "Legacy Compose returned invalid container IDs."
++                ) from None
++            if (
++                len(ids) > 1024
++                or len(set(ids)) != len(ids)
++                or any(CONTAINER_ID.fullmatch(item) is None for item in ids)
++            ):
++                raise RemoteError(
++                    "Legacy Compose returned invalid or excessive container IDs."
++                )
++
++            instances = []
++            for container_id in ids:
++                try:
++                    instances.append(
++                        await self._inspect(target, connection, container_id)
++                    )
++                except RemoteError as error:
++                    if (
++                        not error.missing_container_id
++                        or error.transient
++                        or not error.missing_container_id.startswith(container_id)
++                    ):
++                        raise
++                    break
++            else:
++                return tuple(instances)
++        raise RemoteError(
++            "Containers disappeared during status refresh. Refresh again."
+         )
+-        raw = await connection.capture(
+-            shlex.join(["docker", "inspect", "--format", template, *ids])
++
++    async def _inspect(
++        self, target: RemoteTarget, connection: RemoteConnection, container_id: str
++    ) -> Instance:
++        settings = target.compose
++        assert settings is not None
++        docker = (
++            (settings.binary or "docker")
++            if settings.executable == "docker compose"
++            else "docker"
+         )
++        prefix = f"cd {shlex.quote(settings.directory)} && "
++        inspect = [docker, "inspect", "--type", "container", "--format"]
+         try:
+-            rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+-            for row in rows:
+-                row["Name"] = row["Name"].removeprefix("/")
+-            return json.dumps(rows).encode()
++            row = json.loads(
++                await connection.capture(
++                    prefix
++                    + shlex.join([*inspect, LEGACY_STATUS_TEMPLATE, container_id])
++                )
++            )
++            if row.get("Project") not in (None, "", settings.project_name):
++                raise RemoteError(
++                    "Docker reported a container from a different Compose project."
++                )
++            raw_health = await connection.capture(
++                prefix + shlex.join([*inspect, LEGACY_HEALTH_TEMPLATE, container_id])
++            )
++            return _instance(row, health=json.loads(raw_health))
+         except (ValueError, KeyError, TypeError, AttributeError):
+             raise RemoteError(
+                 "Legacy Compose status could not be interpreted."
+diff --git a/src/devflow/integrations/remote_contracts.py b/src/devflow/integrations/remote_contracts.py
+index ff06686..6fab311 100644
+--- a/src/devflow/integrations/remote_contracts.py
++++ b/src/devflow/integrations/remote_contracts.py
+@@ -20,12 +20,16 @@ class RemoteError(Exception):
+         transient: bool = False,
+         cancelled: bool = False,
+         exit_code: int | None = None,
++        unsupported_option: str | None = None,
++        missing_container_id: str | None = None,
+     ) -> None:
+         super().__init__(message)
+         self.unknown = unknown
+         self.transient = transient
+         self.cancelled = cancelled
+         self.exit_code = exit_code
++        self.unsupported_option = unsupported_option
++        self.missing_container_id = missing_container_id
+ 
+ 
+ class CredentialStore(Protocol):
+diff --git a/src/devflow/integrations/ssh.py b/src/devflow/integrations/ssh.py
+index 45d2ea9..9535c69 100644
+--- a/src/devflow/integrations/ssh.py
++++ b/src/devflow/integrations/ssh.py
+@@ -1,5 +1,6 @@
+ import asyncio
+ import os
++import re
+ from collections.abc import Callable
+ from pathlib import Path
+ 
+@@ -11,7 +12,20 @@ from devflow.integrations.remote_contracts import CredentialStore, RemoteError
+ 
+ READ_BYTES = 4096
+ CAPTURE_LIMIT = 1024 * 1024
++DIAGNOSTIC_LIMIT = 4096
+ CLOSE_TIMEOUT = 2
++UNSUPPORTED_OPTION = re.compile(
++    rb"(?:Error:\s*)?(?:unknown (?:flag|option)|no such option|unrecognized (?:option|argument)s?):"
++    rb"\s*['\x22]?(--[a-z][a-z-]*|-[a-zA-Z])['\x22]?",
++    re.IGNORECASE,
++)
++UNSUPPORTED_SHORTHAND = re.compile(
++    rb"unknown shorthand flag: '([a-zA-Z])' in -[a-zA-Z]+"
++)
++MISSING_CONTAINER = re.compile(
++    rb"(?:Error(?: response from daemon)?:\s*)?No such (?:object|container):\s*([0-9a-f]{12,64})",
++    re.IGNORECASE,
++)
+ 
+ 
+ def trusted_keys(settings: SSHSettings) -> tuple:
+@@ -78,6 +92,7 @@ class SSHConnection:
+ 
+     async def capture(self, command: str, *, mutation: bool = False) -> bytes:
+         output = bytearray()
++        diagnostic = bytearray()
+ 
+         def collect(source: str, chunk: bytes) -> None:
+             if source == "stdout":
+@@ -87,8 +102,21 @@ class SSHConnection:
+                         "Remote command output exceeded the capture limit.",
+                         unknown=mutation,
+                     )
++            elif not mutation and len(diagnostic) < DIAGNOSTIC_LIMIT:
++                diagnostic.extend(chunk[: DIAGNOSTIC_LIMIT - len(diagnostic)])
+ 
+-        await self._execute(command, collect, mutation=mutation, continuing=False)
++        try:
++            await self._execute(command, collect, mutation=mutation, continuing=False)
++        except RemoteError as error:
++            if diagnostic and error.exit_code is not None and not error.transient:
++                first_line = diagnostic.lstrip().split(b"\n", 1)[0].strip()
++                if match := UNSUPPORTED_OPTION.fullmatch(first_line):
++                    error.unsupported_option = match[1].decode("ascii")
++                elif match := UNSUPPORTED_SHORTHAND.fullmatch(first_line):
++                    error.unsupported_option = "-" + match[1].decode("ascii")
++                elif match := MISSING_CONTAINER.fullmatch(first_line):
++                    error.missing_container_id = match[1].decode("ascii").lower()
++            raise
+         return bytes(output)
+ 
+     async def stream(self, command: str, consume: Callable[[str, str], None]) -> None:
+diff --git a/tests/test_compose_status.py b/tests/test_compose_status.py
+new file mode 100644
+index 0000000..84a86f1
+--- /dev/null
++++ b/tests/test_compose_status.py
+@@ -0,0 +1,358 @@
++import asyncio
++import json
++import shlex
++from collections import deque
++from dataclasses import replace
++
++import pytest
++
++from devflow.domain.remote import (
++    ComposeSettings,
++    LogSettings,
++    RemoteTarget,
++    SSHSettings,
++)
++from devflow.integrations.compose import DAEMON_MISMATCH_EXIT, DockerCompose
++from devflow.integrations.remote_contracts import RemoteError
++
++# Synthetic reconstruction of the options observed in standalone Compose 1.23.1.
++LEGACY_HELP = b"""List containers.
++
++Usage: ps [options] [SERVICE...]
++
++Options:
++    -q, --quiet     Only display IDs
++    --services      Display services
++    --filter KEY=VAL   Filter services by a property
++"""
++MODERN_HELP = b"""Options:
++  -a, --all            Show all containers
++      --format string  Format output
++  -q, --quiet          Only display IDs
++"""
++FIRST = "a" * 64
++SECOND = "b" * 64
++THIRD = "c" * 64
++
++
++def target(executable: str = "docker-compose") -> RemoteTarget:
++    return RemoteTarget(
++        "fixture",
++        "legacy",
++        "Fixture",
++        SSHSettings(
++            hostname="127.0.0.1", username="fixture", known_hosts="known_hosts"
++        ),
++        ComposeSettings(
++            executable=executable,
++            directory="/fixture",
++            files=("base.yaml", "override.yaml"),
++            project_name="demo",
++        ),
++        LogSettings(),
++    )
++
++
++def instance(name: str, state: str, **fields: str) -> bytes:
++    return json.dumps(
++        {"Service": "api", "Name": name, "State": state, **fields}
++    ).encode()
++
++
++class Connection:
++    identity = "fixture-host"
++
++    def __init__(self) -> None:
++        self.commands: list[str] = []
++        self.help = LEGACY_HELP
++        self.services = b"api\nworker\n"
++        self.quiet: deque[bytes | RemoteError] = deque([b""])
++        self.structured: bytes | RemoteError = b"[]"
++        self.status: dict[str, bytes | RemoteError] = {}
++        self.health: dict[str, bytes | RemoteError] = {}
++        self.daemon = b"fixture-daemon\n"
++
++    async def capture(self, command: str, *, mutation: bool = False) -> bytes:
++        assert not mutation
++        self.commands.append(command)
++        parts = shlex.split(command)
++        if command.endswith("ps --help"):
++            result = self.help
++        elif command.endswith("config --services"):
++            result = self.services
++        elif command.endswith(("ps --all --format json", "ps --all --format json )")):
++            result = self.structured
++        elif parts[-3:] == ["info", "--format", "{{.ID}}"]:
++            result = self.daemon
++        elif parts[-2:] in (["ps", "-q"], ["ps", "--quiet"]) or parts[-3:] == [
++            "ps",
++            "-q",
++            "--all",
++        ]:
++            result = self.quiet.popleft()
++        else:
++            assert parts[3:8] == [
++                "docker",
++                "inspect",
++                "--type",
++                "container",
++                "--format",
++            ]
++            template, container_id = parts[8:]
++            if ".State.Health.Status" in template:
++                assert ".Config" not in template
++                result = self.health.get(container_id, b"null")
++            else:
++                assert ".State.Status" in template and ".Name" in template
++                assert ".Config.Env" not in template
++                assert "com.docker.compose.service" in template
++                assert "com.docker.compose.project" in template
++                result = self.status[container_id]
++        if isinstance(result, RemoteError):
++            raise result
++        return result
++
++    def count(self, suffix: str) -> int:
++        return sum(command.endswith(suffix) for command in self.commands)
++
++
++def test_legacy_exit_replicas_optional_fields_and_configured_services() -> None:
++    connection = Connection()
++    connection.quiet = deque([f"{FIRST}\n{SECOND}\n{THIRD}\n".encode()])
++    connection.status = {
++        FIRST: instance("/api-1", "exited", Project="demo"),
++        SECOND: instance("/api-2", "running"),
++        THIRD: instance("/api-3", "running", Project="demo"),
++    }
++    connection.health[THIRD] = b'"healthy"'
++    snapshot = asyncio.run(DockerCompose().status(target(), connection))
++    assert snapshot.services == ("api", "worker")
++    assert [(row.name, row.state, row.health) for row in snapshot.instances] == [
++        ("api-1", "exited", None),
++        ("api-2", "running", None),
++        ("api-3", "running", "healthy"),
++    ]
++    assert snapshot.daemon_id is None
++    assert connection.count("ps -q") == 1
++    assert not any(
++        "--format json" in cmd or "ps -q --all" in cmd for cmd in connection.commands
++    )
++    assert not any(" info " in cmd for cmd in connection.commands)
++
++
++@pytest.mark.parametrize("services", [b"", b"api\n"])
++def test_empty_legacy_listing_still_reports_configured_services(
++    services: bytes,
++) -> None:
++    connection = Connection()
++    connection.services = services
++    snapshot = asyncio.run(DockerCompose().status(target(), connection))
++    assert snapshot.services == (("api",) if services else ())
++    assert snapshot.instances == ()
++    assert len(connection.commands) == 3
++
++
++@pytest.mark.parametrize("array", [True, False])
++def test_modern_structured_status_preserves_daemon_guard(array: bool) -> None:
++    connection = Connection()
++    connection.help = MODERN_HELP
++    rows = (instance("api-1", "running", Health="healthy"), instance("api-2", "exited"))
++    connection.structured = b"[" + b",".join(rows) + b"]" if array else b"\n".join(rows)
++    snapshot = asyncio.run(DockerCompose().status(target("docker compose"), connection))
++    assert snapshot.daemon_id == "fixture-daemon"
++    assert [row.state for row in snapshot.instances] == ["running", "exited"]
++    assert '[ "$daemon_id" = fixture-daemon ]' in connection.commands[-1]
++    assert connection.count("ps --all --format json )") == 1
++    assert connection.count("ps -q") == 0
++
++
++@pytest.mark.parametrize(
++    "raw", [b"abc", b"--help", b"caf\xc3\xa9", b"a" * 65, f"{FIRST} {FIRST}".encode()]
++)
++def test_legacy_rejects_malformed_ids_before_any_inspection(raw: bytes) -> None:
++    connection = Connection()
++    connection.quiet = deque([raw])
++    with pytest.raises(RemoteError, match="container IDs"):
++        asyncio.run(DockerCompose().status(target(), connection))
++    assert len(connection.commands) == 3
++
++
++@pytest.mark.parametrize(
++    ("status", "health"),
++    [
++        (b"{}", b"null"),
++        (b"[]", b"null"),
++        (instance("api-1", "unparseable"), b"null"),
++        (instance("api-1", "running", Project="other"), b"null"),
++        (instance("api-1", "running"), b""),
++        (instance("api-1", "running"), b'"unparseable"'),
++    ],
++)
++def test_incomplete_legacy_observation_fails(status: bytes, health: bytes) -> None:
++    connection = Connection()
++    connection.quiet = deque([FIRST.encode()])
++    connection.status[FIRST] = status
++    connection.health[FIRST] = health
++    with pytest.raises(RemoteError):
++        asyncio.run(DockerCompose().status(target(), connection))
++    assert connection.count("ps -q") == 1
++
++
++@pytest.mark.parametrize("raw", [b'{"Message":"offline"}', b"[1]", b"broken json"])
++def test_malformed_modern_status_does_not_fall_back(raw: bytes) -> None:
++    connection = Connection()
++    connection.help = MODERN_HELP
++    connection.structured = raw
++    with pytest.raises(RemoteError, match="status format"):
++        asyncio.run(DockerCompose().status(target(), connection))
++    assert connection.count("ps -q") == 0
++
++
++def test_disappearing_container_restarts_observation_from_latest_listing() -> None:
++    connection = Connection()
++    connection.quiet = deque([f"{FIRST}\n{SECOND}\n".encode(), THIRD.encode()])
++    connection.status = {
++        FIRST: instance("old", "exited"),
++        SECOND: instance("gone", "exited"),
++        THIRD: instance("new", "running"),
++    }
++    connection.health[SECOND] = RemoteError(
++        "No such container", missing_container_id=SECOND
++    )
++    snapshot = asyncio.run(DockerCompose().status(target(), connection))
++    assert [row.name for row in snapshot.instances] == ["new"]
++    assert connection.count("ps -q") == 2
++
++
++def test_container_disappearance_can_confirm_an_empty_listing() -> None:
++    connection = Connection()
++    connection.quiet = deque([FIRST.encode(), b""])
++    connection.status[FIRST] = RemoteError(
++        "No such container", missing_container_id=FIRST
++    )
++    snapshot = asyncio.run(DockerCompose().status(target(), connection))
++    assert snapshot.services == ("api", "worker")
++    assert snapshot.instances == ()
++    assert connection.count("ps -q") == 2
++
++
++@pytest.mark.parametrize(("missing", "attempts"), [(FIRST, 2), (SECOND, 1)])
++def test_disappearance_recovery_is_bounded_and_scoped(
++    missing: str, attempts: int
++) -> None:
++    connection = Connection()
++    connection.quiet = deque([FIRST.encode(), FIRST.encode()])
++    connection.status[FIRST] = RemoteError(
++        "No such container", missing_container_id=missing
++    )
++    with pytest.raises(RemoteError, match="disappeared|No such container"):
++        asyncio.run(DockerCompose().status(target(), connection))
++    assert connection.count("ps -q") == attempts
++
++
++@pytest.mark.parametrize(
++    ("message", "attributes"),
++    [
++        ("Permission denied", {"exit_code": 1}),
++        ("Cannot connect to the Docker daemon", {"exit_code": 1}),
++        ("SSH authentication was rejected", {}),
++        ("SSH channel closed", {"transient": True}),
++        ("Remote command timed out", {}),
++    ],
++)
++@pytest.mark.parametrize("modern", [True, False])
++def test_operational_failures_never_trigger_a_fallback(
++    message: str, attributes: dict[str, bool | int], modern: bool
++) -> None:
++    connection = Connection()
++    error = RemoteError(message, **attributes)
++    if modern:
++        connection.help = MODERN_HELP
++        connection.structured = error
++    else:
++        connection.quiet = deque([FIRST.encode()])
++        connection.status[FIRST] = error
++    with pytest.raises(RemoteError) as caught:
++        asyncio.run(DockerCompose().status(target(), connection))
++    assert caught.value is error
++    assert connection.count("ps --help") == 1
++    assert connection.count("ps -q") == (0 if modern else 1)
++
++
++def test_status_capability_cache_tracks_session_and_compose_route() -> None:
++    async def check() -> None:
++        provider = DockerCompose()
++        connection = Connection()
++        item = target()
++        assert item.compose is not None
++        connection.quiet = deque([b""] * 4)
++        await provider.status(item, connection)
++        await provider.status(item, connection)
++        assert connection.count("ps --help") == 1
++        await provider.status(
++            replace(
++                item,
++                compose=item.compose.model_copy(
++                    update={"files": tuple(reversed(item.compose.files))}
++                ),
++            ),
++            connection,
++        )
++        await provider.status(
++            replace(
++                item,
++                compose=item.compose.model_copy(
++                    update={"binary": "/fixture/alternate-compose"}
++                ),
++            ),
++            connection,
++        )
++        assert connection.count("ps --help") == 3
++        replacement = Connection()
++        await provider.status(item, replacement)
++        assert replacement.count("ps --help") == 1
++
++    asyncio.run(check())
++
++
++def test_status_option_mismatch_invalidates_cache_and_reprobes_on_next_refresh() -> (
++    None
++):
++    async def check() -> None:
++        provider = DockerCompose()
++        connection = Connection()
++        item = target()
++        connection.help = MODERN_HELP
++        await provider.status(item, connection)
++        connection.structured = RemoteError(
++            "Remote command exited", exit_code=1, unsupported_option="--format"
++        )
++        connection.help = LEGACY_HELP
++        with pytest.raises(RemoteError, match="Refresh to detect"):
++            await provider.status(item, connection)
++        assert connection.count("ps -q") == 0
++        assert connection.count("ps --help") == 1
++        await provider.status(item, connection)
++        assert connection.count("ps -q") == 1
++        assert connection.count("ps --help") == 2
++
++    asyncio.run(check())
++
++
++def test_daemon_route_mismatch_reprobes_capabilities_on_next_refresh() -> None:
++    async def check() -> None:
++        provider = DockerCompose()
++        connection = Connection()
++        connection.help = MODERN_HELP
++        item = target("docker compose")
++        connection.structured = RemoteError(
++            "Daemon changed", exit_code=DAEMON_MISMATCH_EXIT
++        )
++        with pytest.raises(RemoteError, match="Docker daemon changed"):
++            await provider.status(item, connection)
++        connection.structured = b"[]"
++        await provider.status(item, connection)
++        assert connection.count("ps --help") == 2
++        assert connection.count("ps -q") == 0
++
++    asyncio.run(check())
+diff --git a/tests/test_remote_operations.py b/tests/test_remote_operations.py
+index 635a65e..0f1ff74 100644
+--- a/tests/test_remote_operations.py
++++ b/tests/test_remote_operations.py
+@@ -55,6 +55,8 @@ class CapturedConnection:
+ 
+     async def capture(self, command: str, *, mutation: bool = False) -> bytes:
+         self.commands.append((command, mutation))
++        if command.endswith("ps --help"):
++            return b"Options:\n  -a, --all       Show all\n      --format string   Format output\n"
+         if command.endswith("config --services"):
+             return b"api\nworker\n"
+         if command.endswith("ps --all --format json"):
+@@ -306,15 +308,22 @@ def test_legacy_read_only_fallback_uses_qualified_containers_without_raw_inspect
+             self.commands.append((command, mutation))
+             if command.endswith("config --services"):
+                 return b"api\n"
+-            if command.endswith("ps --all --format json"):
+-                raise RemoteError("unsupported format", exit_code=1)
+-            if command.endswith("ps -q --all"):
++            if command.endswith("ps --help"):
++                return b"Options:\n  -q  Only display IDs\n"
++            if command.endswith("ps -q"):
+                 return b"abcdef123456\n"
+-            assert shlex.split(command)[:3] == ["docker", "inspect", "--format"]
++            parts = shlex.split(command)
++            assert parts[3:8] == [
++                "docker",
++                "inspect",
++                "--type",
++                "container",
++                "--format",
++            ]
+             assert ".Config.Env" not in command and command.endswith("abcdef123456")
+-            return (
+-                b'{"Name":"/api-1","Service":"api","State":"running","Health":null}\n'
+-            )
++            if ".State.Health" in command:
++                return b"null"
++            return b'{"Name":"/api-1","Service":"api","State":"running"}\n'
+ 
+     connection = Legacy()
+     snapshot = asyncio.run(
+@@ -343,6 +352,42 @@ def test_reconnection_attempts_are_bounded(monkeypatch: pytest.MonkeyPatch) -> N
+     asyncio.run(check())
+ 
+ 
++def test_failed_compose_refresh_preserves_the_last_successful_observation() -> None:
++    class StatusConnection(CapturedConnection):
++        async def capture(self, command: str, *, mutation: bool = False) -> bytes:
++            if command.endswith("ps -q"):
++                return self.status_output
++            if command.endswith("ps --help"):
++                return b"  -q, --quiet  Display IDs\n"
++            return await super().capture(command, mutation=mutation)
++
++    async def check() -> None:
++        transport = Transport()
++        connection = StatusConnection()
++        transport.connection = connection
++        provider = DockerCompose()
++        service = RemoteService(transport, provider, provider, Audit())
++        await service.initialize()
++        item = target(executable="docker-compose")
++        service.configure({item})
++        connection.status_output = b"invalid"
++        with pytest.raises(RemoteError, match="container IDs"):
++            await service.refresh(item)
++        assert service.freshness(item) == "Unavailable"
++        connection.status_output = b""
++        await service.refresh(item)
++        assert service.freshness(item) == "Current"
++        original = service.snapshots[item]
++        connection.status_output = b"invalid"
++        with pytest.raises(RemoteError, match="container IDs"):
++            await service.refresh(item)
++        assert service.freshness(item) == "Stale"
++        assert service.snapshots[item] is original
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
+ class FaultingAudit(SQLiteRemoteAudit):
+     def __init__(self, path: Path, failure: str) -> None:
+         super().__init__(path)
+diff --git a/tests/test_remote_ssh.py b/tests/test_remote_ssh.py
+index 0212c00..5b06999 100644
+--- a/tests/test_remote_ssh.py
++++ b/tests/test_remote_ssh.py
+@@ -1,13 +1,21 @@
+ import asyncio
+ import runpy
+ from pathlib import Path
++from unittest.mock import Mock
+ 
+ import asyncssh
+ import pytest
+ 
+-from devflow.domain.remote import ConnectionState, SSHSettings
++from devflow.domain.remote import (
++    ComposeSettings,
++    ConnectionState,
++    LogSettings,
++    RemoteTarget,
++    SSHSettings,
++)
++from devflow.integrations.compose import DockerCompose
+ from devflow.integrations.remote_contracts import RemoteError
+-from devflow.integrations.ssh import AsyncSSHTransport
++from devflow.integrations.ssh import AsyncSSHTransport, SSHConnection
+ 
+ DEMO = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "remote_demo.py"))
+ 
+@@ -52,6 +60,23 @@ def test_trusted_ssh_reuse_disconnect_and_keychain_resolution(tmp_path: Path) ->
+                 )
+                 == b"api\nworker\n"
+             )
++            compose_target = RemoteTarget(
++                "fixture",
++                "remote",
++                "Fixture",
++                target,
++                ComposeSettings(
++                    directory="/fixture", files=("compose.yaml",), project_name="demo"
++                ),
++                LogSettings(),
++            )
++            snapshot = await DockerCompose().status(compose_target, first)
++            assert snapshot.daemon_id == "fixture-daemon"
++            assert [row.state for row in snapshot.instances] == [
++                "running",
++                "running",
++                "exited",
++            ]
+             await transport.disconnect(target)
+             assert transport.state(target) is ConnectionState.DISCONNECTED
+             assert first.connection.is_closed()
+@@ -61,6 +86,44 @@ def test_trusted_ssh_reuse_disconnect_and_keychain_resolution(tmp_path: Path) ->
+     asyncio.run(check())
+ 
+ 
++@pytest.mark.parametrize(
++    ("diagnostic", "mutation", "flag", "container_id"),
++    [
++        (b"Error: No such option: --all", False, "--all", None),
++        (b"unknown flag: --format", False, "--format", None),
++        (b"unknown shorthand flag: 'q' in -q", False, "-q", None),
++        (b"Error: No such object: abcdef123456", False, None, "abcdef123456"),
++        (
++            b"permission denied: synthetic-token\nunknown flag: --format",
++            False,
++            None,
++            None,
++        ),
++        (b"unknown flag: --format", True, None, None),
++    ],
++)
++def test_capture_classifies_only_known_diagnostics_without_exposing_stderr(
++    monkeypatch: pytest.MonkeyPatch,
++    diagnostic: bytes,
++    mutation: bool,
++    flag: str | None,
++    container_id: str | None,
++) -> None:
++    async def execute(_command, collect, **_options):
++        collect("stderr", diagnostic[:10])
++        collect("stderr", diagnostic[10:])
++        raise RemoteError("Remote command exited with status 1.", exit_code=1)
++
++    connection = SSHConnection(Mock(), 1, ("synthetic-token",))
++    monkeypatch.setattr(connection, "_execute", execute)
++    with pytest.raises(
++        RemoteError, match="^Remote command exited with status 1.$"
++    ) as caught:
++        asyncio.run(connection.capture("synthetic status", mutation=mutation))
++    assert caught.value.unsupported_option == flag
++    assert caught.value.missing_container_id == container_id
++
++
+ @pytest.mark.parametrize("trust", ["unknown", "changed", "wrong-port"])
+ def test_unknown_changed_and_wrong_port_host_keys(tmp_path: Path, trust: str) -> None:
+     async def check() -> None:

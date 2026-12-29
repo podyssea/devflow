@@ -12,6 +12,12 @@ from pydantic import (
 )
 
 from devflow.domain.launch_arguments import validate_launch_arguments
+from devflow.domain.remote import (
+    ComposeSettings,
+    LogSettings,
+    SSHSettings,
+    management_url,
+)
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 Name = Annotated[
@@ -51,6 +57,21 @@ class Environment(ConfigModel):
     id: Identifier
     name: Name
     sync_workflow: Identifier
+    ssh: SSHSettings | None = None
+    compose: ComposeSettings | None = None
+    logs: LogSettings = Field(default_factory=LogSettings)
+    management_url: Annotated[str, StringConstraints(max_length=2048)] | None = None
+
+    @field_validator("management_url")
+    @classmethod
+    def validate_management_url(cls, value: str | None) -> str | None:
+        return management_url(value) if value is not None else None
+
+    @model_validator(mode="after")
+    def validate_remote(self) -> "Environment":
+        if self.compose is not None and self.ssh is None:
+            raise ValueError("Compose settings require an SSH target.")
+        return self
 
 
 class LaunchKind(StrEnum):

@@ -1,0 +1,1648 @@
+diff --git a/README.md b/README.md
+index 7eedc73..ba737ed 100644
+--- a/README.md
++++ b/README.md
+@@ -69,7 +69,7 @@ uv sync
+ uv run python examples/remote_demo.py
+ ```
+ 
+-The example launches DevFlow with a disposable loopback SSH server, ephemeral keys, a local management page, and an in-memory Compose fixture. The fixture runs no Docker or shell commands. Choose **Sample Studio / Remote sandbox**, then open **Containers → Connect & refresh**. The `api` service has two replicas and `worker` starts stopped. Start or stop a service and check the refreshed status. **Open management** opens the loopback fixture in your default browser. In **Logs**, follow `api` and inspect the synthetic exception alongside the redacted output. Quit DevFlow from its menu to shut down the fixture and remove the temporary data.
++The example launches DevFlow with a disposable loopback SSH server, ephemeral keys, a local management page, and an in-memory Compose fixture. The fixture runs no Docker or shell commands. Choose **Sample Studio / Remote sandbox**, then open **Containers → Connect & refresh**. The `api` service has two replicas and `worker` starts stopped. Choose **Restart project…** to review the target and mixed-state inventory. In **Logs**, select **All services** to see two interleaved replica tracebacks and redacted output, or select `api` to follow that service. **Open management** opens the loopback fixture in your default browser. Quit DevFlow from its menu to shut down the fixture and remove temporary data.
+ 
+ ## Configure an SSH environment
+ 
+@@ -102,9 +102,9 @@ management_url: https://demo.example.invalid/containers
+ - **Authentication.** `auth: agent` uses keys from the local socket pointed to by `SSH_AUTH_SOCK`. For `auth: key_file`, set `key_file` to an existing private key path. For a passphrase-protected key, set `passphrase_ref` to an account name and use `uv run keyring set 'DevFlow SSH' YOUR_REFERENCE` to enter the passphrase interactively. DevFlow reads the macOS Keychain directly and keeps credentials and key contents out of configuration and history.
+ - **Compose.** Choose `docker compose` or `docker-compose`. Optional `binary` sets an absolute executable path on the remote host. The remote `directory` must be absolute. Relative Compose file paths are resolved in that directory. DevFlow uses the target account's Docker daemon and requires permission to run Compose there. Validate the daemon, executable, project name, file permissions, and CLI capabilities in an isolated environment before adopting a real target.
+ - **Status compatibility.** DevFlow reads `ps --help` and uses `ps --all --format json` when both options are supported. Standalone Compose installations that advertise only quiet status use `ps -q`. DevFlow validates the returned IDs and requests only the state, name, Compose service and project labels, and optional health of those containers. Configured services remain visible when they have no containers. If a listed container disappears, DevFlow repeats the listing and inspection once. Failed or incomplete observations keep the last successful status stale, or show status as unavailable if no observation has succeeded.
+-- **Operations.** Start uses `up --detach --no-recreate --no-build`. Stop leaves containers in place. Restart uses Compose restart and leaves existing images in place. Configuration changes may require recreation, which is outside the current controls. Ordinary lifecycle actions preserve volumes. The Containers summary counts services. Each table row represents a container instance when one exists. Service actions apply to the selected service and its replicas, as shown before dispatch. Volume removal is a separate opt-in action with an explicit data-loss confirmation and stays disabled in the default configuration and demo.
++- **Operations.** Start uses `up --detach --no-recreate --no-build`. Stop leaves containers in place. Service restart applies to the selected service and its replicas. **Restart project…** invokes Compose `restart` without a service name and can start existing stopped containers. Its confirmation lists the environment, SSH endpoint, Compose project, services and observed instances. DevFlow refreshes before dispatch and requires a new review if the target or inventory changes. Restart reuses existing containers and images and preserves volumes. Some Compose configuration changes require recreation. Command completion and status refresh are reported separately. A failed project restart can leave some containers changed and is treated as an unknown outcome once dispatched. Volume removal remains a separate opt-in action with an explicit data-loss confirmation.
+ - **Freshness and cancellation.** The Containers page shows the timestamp of the last successful observation. A disconnect or old observation makes it stale. Read-only monitoring can reconnect with up to three backoff attempts per outage. A dispatched mutation is never automatically retried. Cancelling observation does not confirm the remote process stopped. After an unknown outcome, restart protection remains in effect. Refresh the original target and independently verify the previous command has ended before acknowledging it in Containers. Fresh status shows observed state and cannot establish whether the command completed or is still running. DevFlow blocks acknowledgement when it sees ongoing work or cannot verify the original target. The acknowledgement is stored separately and the audit entry retains its original outcome.
+-- **Logs.** Streams stay in memory and are scoped to one environment and service. Clear local removes the local display. Search and copy operate on redacted output. Older records are discarded at the buffer limit. An oversized line can suppress its stream until it is restarted so partial secrets are not emitted. Traceback parsing is deterministic and recognizes ordinary Python stacks and common chained exceptions.
++- **Logs.** Follow **All services** or one named service in the selected environment. DevFlow checks that Compose advertises follow, timestamps, plain output and tail options. Tracebacks are assembled separately for each identifiable replica. Unidentified records stay visible and are excluded from traceback assembly. Changing scope or stopping the stream closes local observation and rejects delayed output. After SSH reconnects, start a new stream to resume logs. Clear local, search and copy operate on redacted in-memory records. Older records are discarded at the buffer limit. An oversized line can suppress its stream until it is restarted so partial secrets are not emitted.
+ 
+ ### Remote target conflicts and audit recovery
+ 
+@@ -133,4 +133,4 @@ The native app was tested on Apple silicon. Minimum supported macOS version and
+ 
+ ### Remote verification limits
+ 
+-The synthetic demo verifies actual SSH transport with virtual Compose services. The legacy status path is covered by synthetic responses based on discovery of standalone Compose 1.23.1 with Docker 20.10.17. The new provider path still needs an approved read-only check on that installation before adoption. Quiet status can report only the IDs that the installed Compose command returns. An empty quiet result therefore confirms an empty listing, with no promise that other Compose releases include stopped containers. Combined-service logs and project-wide restart remain outside the current controls. Remote command cancellation and application quit close local SSH channels. A remote process may continue after the channel closes.
++Phase 3.1C verified legacy quiet status against standalone Compose 1.23.1 with Docker 20.10.17. Phase 3.1D used synthetic Compose capabilities and disposable loopback SSH for combined logs and project restart. Real adoption of those actions requires separate approval. Quiet status reports the containers returned by the installed command, and some releases may omit stopped instances. Inventory checks and restart are separate remote commands, so external changes between them remain possible. Remote command cancellation and application quit close local SSH channels. A remote process may continue after the channel closes.
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 12fd373..c063bf7 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -55,9 +55,11 @@ Audit recovery and operation write failures put remote mutations in a failed-clo
+ 
+ Opt-in volume removal requires a short-lived single-use confirmation tied to that action and target. Start uses `up --detach --no-recreate --no-build`. Stop and restart leave volumes in place, and restart does not rebuild images. Configuration changes may require recreation outside these lifecycle actions.
+ 
++Project restart is a separate application action that uses Compose `restart` without a service operand. Its single-use confirmation expires after 30 seconds and binds the SSH session, route, daemon evidence when available, configured service list, and observed container IDs and states. DevFlow reserves the Compose project and persists the operation before refreshing the inventory on the original connection. A stale, incomplete or changed observation prevents dispatch. The existing project guard also applies to service operations. A failed dispatched project restart is audited as unknown because it may have changed a subset of containers. The post-command refresh reports observed status independently of the command outcome.
++
+ Container observations carry their last refresh time. A disconnected target, failed refresh, or expired observation is stale. Monitoring can reconnect with three backoff attempts per outage. A successful reconnect refreshes the selected environment and never replays a dispatched mutation. The Qt lifecycle waits for local and remote shutdown before releasing the application lock.
+ 
+-The Compose adapter separates service discovery from individual container status and only exposes typed lifecycle actions. Streams have their own bounded, redacted buffer. The parser keeps tracebacks separate by log source and preserves nearby output. Stream switching clears the previous view and stops its subscription. The browser link opens a validated HTTP(S) URL.
++The Compose adapter separates service discovery from individual container status and only exposes typed lifecycle actions. A log subscription binds one target to a named service or all services. The adapter checks `logs --help` for the required switches and omits the service argument for combined observation. The SSH layer redacts raw lines before parsing. Each subscription owns its bounded buffer and traceback parser, which tracks identifiable replica prefixes separately. Records without an identifiable prefix are retained for display and excluded from traceback assembly. Cancellation closes the subscription's output gate before the SSH channel is cancelled. Switching scope attaches a new buffer, and delayed callbacks cannot enter either the closed buffer or its replacement. The browser link opens a validated HTTP(S) URL.
+ 
+ The adapter selects a status command from the options advertised by `ps --help`. It caches capabilities for up to 32 SSH session and Compose route pairs, including the configured executable, working directory, ordered files and project. A different session or route probes again. A recognized rejection of an advertised option or a guarded Docker daemon mismatch invalidates the entry. The current refresh fails and the next refresh probes again. Other command failures follow the ordinary error path. The SSH adapter exposes typed hints for recognized errors without returning raw stderr.
+ 
+diff --git a/examples/remote_demo.py b/examples/remote_demo.py
+index 5d0a49b..8413c66 100644
+--- a/examples/remote_demo.py
++++ b/examples/remote_demo.py
+@@ -62,23 +62,35 @@ class DemoCompose:
+             elif args == ["ps", "--all", "--format", "json"]:
+                 rows = [
+                     {
++                        "ID": f"{service_index:02x}{index:02x}".ljust(64, "0"),
+                         "Service": service,
+                         "Name": f"demo-{service}-{index}",
+                         "State": state,
+-                        "Health": "healthy" if service == "api" else "",
++                        "Health": "healthy"
++                        if service == "api" and state == "running"
++                        else "",
+                     }
+-                    for service, state in self.states.items()
++                    for service_index, (service, state) in enumerate(
++                        self.states.items(), 1
++                    )
+                     for index in range(1, 3 if service == "api" else 2)
+                 ]
+                 process.stdout.write("\n".join(map(json.dumps, rows)) + "\n")
++            elif args == ["logs", "--help"]:
++                process.stdout.write(
++                    "Options:\n  -f, --follow       Follow log output\n"
++                    "  -t, --timestamps   Show timestamps\n"
++                    "      --no-color     Monochrome output\n"
++                    "      --tail string  Lines to show\n"
++                )
+             elif (
+-                len(args) == 7
++                len(args) in (6, 7)
+                 and args[:5]
+                 == ["logs", "--follow", "--timestamps", "--no-color", "--tail"]
+                 and args[5].isdigit()
+-                and args[6] in SERVICES
++                and all(name in SERVICES for name in args[6:])
+             ):
+-                await self.logs(process, args[6])
++                await self.logs(process, args[6] if len(args) == 7 else None)
+             elif args and args[0] in ("up", "stop", "restart"):
+                 remaining = (
+                     args[4:]
+@@ -103,26 +115,43 @@ class DemoCompose:
+             self.channels -= 1
+ 
+     @staticmethod
+-    async def logs(process: asyncssh.SSHServerProcess[str], service: str) -> None:
+-        source = f"demo-{service}-1"
++    async def logs(
++        process: asyncssh.SSHServerProcess[str], service: str | None
++    ) -> None:
++        source = f"demo-{service or 'api'}-1"
+         prefix = f"{source} | 2026-01-10T09:00:00Z "
++        second = "demo-api-2 | 2026-01-10T09:00:00Z "
+         process.stdout.write(
+             prefix + "INFO Starting synthetic worker\n" + prefix + "Trace"
+         )
+         await asyncio.sleep(0.06)
+-        process.stdout.write(
++        body = (
+             "back (most recent call last):\n"
+             + prefix
+             + '  File "/fixture/worker.py", line 14, in process\n'
+-            + prefix
++        )
++        if service is None:
++            body += (
++                second
++                + "INFO Loading sample request\n"
++                + second
++                + "Traceback (most recent call last):\n"
++                + second
++                + '  File "/fixture/api.py", line 28, in handle\n'
++                + "Compose fixture attached to project streams\n"
++            )
++        body += (
++            prefix
+             + "    load_fixture()\n"
+             + prefix
+             + "ValueError: sample record has no identifier\n"
+-            + prefix
+-            + "INFO Synthetic worker recovered\n"
+-            + prefix
+-            + "token=synthetic-fixture-token\n"
+         )
++        if service is None:
++            body += second + "TimeoutError: sample request timed out\n"
++            body += second + "WARN Synthetic retry scheduled\n"
++        body += prefix + "INFO Synthetic worker recovered\n"
++        body += prefix + "token=synthetic-fixture-token\n"
++        process.stdout.write(body)
+         while not process.channel.is_closing():
+             await asyncio.sleep(0.1)
+ 
+diff --git a/src/devflow/application/logs.py b/src/devflow/application/logs.py
+index ac55bb6..94e61f7 100644
+--- a/src/devflow/application/logs.py
++++ b/src/devflow/application/logs.py
+@@ -1,6 +1,6 @@
+ import re
+ from collections import OrderedDict, deque
+-from dataclasses import dataclass, field
++from dataclasses import dataclass, field, replace
+ from time import monotonic
+ 
+ from devflow.domain.remote import LogRecord
+@@ -46,6 +46,8 @@ class TracebackParser:
+         self.detected: deque[Trace] = deque(maxlen=32)
+ 
+     def push(self, record: LogRecord) -> None:
++        if not record.identified:
++            return
+         if record.source not in self._sources and len(self._sources) >= 32:
+             self._sources.popitem(last=False)
+         state = self._sources.setdefault(record.source, SourceTrace())
+@@ -114,12 +116,7 @@ class LogBuffer:
+ 
+     def append(self, record: LogRecord) -> None:
+         if len(record.text) > self.record_limit:
+-            record = LogRecord(
+-                record.source,
+-                record.text[: self.record_limit - 1] + "…",
+-                record.timestamp,
+-                record.severity,
+-            )
++            record = replace(record, text=record.text[: self.record_limit - 1] + "…")
+         if len(self.records) == self.capacity:
+             self.discarded += 1
+         self.records.append(record)
+diff --git a/src/devflow/application/remote.py b/src/devflow/application/remote.py
+index dcf544e..7a24f6e 100644
+--- a/src/devflow/application/remote.py
++++ b/src/devflow/application/remote.py
+@@ -10,6 +10,8 @@ from devflow.domain.remote import (
+     Acknowledgement,
+     ConnectionState,
+     ContainerAction,
++    Instance,
++    LogRecord,
+     OperationStatus,
+     RemoteTarget,
+     Snapshot,
+@@ -25,6 +27,7 @@ from devflow.integrations.remote_contracts import (
+ )
+ 
+ STATUS_TTL_SECONDS = 45
++CONFIRMATION_TTL_SECONDS = 30
+ RECONNECT_DELAYS = (0.25, 0.75, 1.5)
+ 
+ 
+@@ -43,6 +46,12 @@ class RemoteAudit(Protocol):
+     async def acknowledge(self, receipt: Acknowledgement) -> None: ...
+ 
+ 
++@dataclass(frozen=True)
++class RestartInventory:
++    services: tuple[str, ...]
++    instances: tuple[Instance, ...]
++
++
+ @dataclass(frozen=True)
+ class Mutation:
+     target: RemoteTarget
+@@ -50,6 +59,8 @@ class Mutation:
+     action: ContainerAction
+     service: str | None
+     daemon_id: str | None
++    restart_inventory: RestartInventory | None = None
++    restart_session: RemoteConnection | None = field(default=None, repr=False)
+ 
+ 
+ @dataclass
+@@ -61,6 +72,7 @@ class Operation:
+     status: OperationStatus = OperationStatus.RUNNING
+     diagnostic: str = ""
+     cancelling: bool = False
++    restart_status_verified: bool | None = None
+     command: asyncio.Task[None] | None = field(default=None, repr=False)
+ 
+     def cancel(self) -> None:
+@@ -107,15 +119,26 @@ class Operation:
+ @dataclass
+ class LogSubscription:
+     target: RemoteTarget
+-    service: str
++    service: str | None
+     buffer: LogBuffer = field(default_factory=LogBuffer)
+     message: str = "Streaming"
+     task: asyncio.Task[None] | None = field(default=None, repr=False)
++    accepting: bool = field(default=True, init=False)
+ 
+     @property
+     def active(self) -> bool:
+         return self.task is not None and not self.task.done()
+ 
++    def cancel(self) -> None:
++        self.accepting = False
++        if self.task and not self.task.done():
++            self.message = "Log stream stopped."
++            self.task.cancel()
++
++    def append(self, record: LogRecord) -> None:
++        if self.accepting:
++            self.buffer.append(record)
++
+ 
+ class RemoteService:
+     def __init__(
+@@ -141,7 +164,7 @@ class RemoteService:
+         self._unknown: dict[str, UnresolvedOperation] = {}
+         self._acknowledging: set[str] = set()
+         self._operations: set[asyncio.Task[None]] = set()
+-        self._subscriptions: set[asyncio.Task[None]] = set()
++        self._subscriptions: dict[asyncio.Task[None], LogSubscription] = {}
+         self.latest_operation: Operation | None = None
+         self._closing = False
+ 
+@@ -173,6 +196,9 @@ class RemoteService:
+             self._observation_started.pop(target, None)
+             self._connections.pop(target, None)
+             self._stale.discard(target)
++        for subscription in self._subscriptions.values():
++            if subscription.target in removed:
++                subscription.cancel()
+         retained = {target.ssh for target in targets | active_targets}
+         return tuple({target.ssh for target in removed} - retained)
+ 
+@@ -208,6 +234,9 @@ class RemoteService:
+         return connection
+ 
+     async def disconnect(self, target: RemoteTarget) -> None:
++        for subscription in self._subscriptions.values():
++            if subscription.target.ssh == target.ssh:
++                subscription.cancel()
+         self._stale.update(item for item in self.snapshots if item.ssh == target.ssh)
+         await self.transport.disconnect(target.ssh)
+ 
+@@ -218,7 +247,7 @@ class RemoteService:
+ 
+     async def _observe(
+         self, target: RemoteTarget, connection: RemoteConnection
+-    ) -> None:
++    ) -> bool:
+         started = datetime.now(UTC)
+         try:
+             snapshot = await self._containers.status(target, connection)
+@@ -226,6 +255,12 @@ class RemoteService:
+             if target in self._targets:
+                 self._stale.add(target)
+             raise
++        except Exception:
++            if target in self._targets:
++                self._stale.add(target)
++            raise RemoteError(
++                "Could not complete the container status refresh."
++            ) from None
+         if (
+             target in self._targets
+             and self._connections.get(target) is connection
+@@ -234,6 +269,8 @@ class RemoteService:
+             self.snapshots[target] = snapshot
+             self._observation_started[target] = started
+             self._stale.discard(target)
++            return True
++        return False
+ 
+     async def restore_monitoring(self, target: RemoteTarget) -> None:
+         self._stale.add(target)
+@@ -360,6 +397,9 @@ class RemoteService:
+             )
+         if action is ContainerAction.RESTART and service is None:
+             raise RemoteError("Select a service to restart.")
++        is_project_restart = action is ContainerAction.RESTART_PROJECT
++        if is_project_restart and service is not None:
++            raise RemoteError("Project restart applies to the whole Compose project.")
+         if action is ContainerAction.REMOVE_VOLUMES and (
+             service is not None or not target.compose.allow_volume_removal
+         ):
+@@ -370,44 +410,108 @@ class RemoteService:
+             action,
+             service,
+             self.snapshots[target].daemon_id,
++            self._restart_inventory(target) if is_project_restart else None,
++            connection if is_project_restart else None,
++        )
++
++    def _restart_inventory(self, target: RemoteTarget) -> RestartInventory:
++        snapshot = self.snapshots[target]
++        ids = {item.container_id for item in snapshot.instances}
++        if None in ids or "" in ids or len(ids) != len(snapshot.instances):
++            raise RemoteError(
++                "The observation lacks distinct container IDs needed to confirm a project restart."
++            )
++        return RestartInventory(
++            tuple(sorted(snapshot.services)),
++            tuple(
++                sorted(snapshot.instances, key=lambda item: (item.service, item.name))
++            ),
+         )
+ 
+     def confirm_removal(self, mutation: Mutation) -> str:
+-        self._check_mutation(mutation)
+         if mutation.action is not ContainerAction.REMOVE_VOLUMES:
+             raise RemoteError("This confirmation is only for project volume removal.")
++        return self._confirm(mutation)
++
++    def confirm_restart(self, mutation: Mutation) -> str:
++        if mutation.action is not ContainerAction.RESTART_PROJECT:
++            raise RemoteError("This confirmation is only for a project restart.")
++        return self._confirm(mutation)
++
++    def _confirm(self, mutation: Mutation) -> str:
++        self._check_mutation(mutation)
+         token = uuid4().hex
+         now = monotonic()
+         self._confirmations = {
+             key: value for key, value in self._confirmations.items() if value[1] > now
+         }
+-        self._confirmations[token] = (mutation, now + 30)
++        self._confirmations[token] = (mutation, now + CONFIRMATION_TTL_SECONDS)
+         return token
+ 
+     def _check_mutation(self, mutation: Mutation) -> None:
+         if self.prepare(mutation.target, mutation.action, mutation.service) != mutation:
++            if mutation.action is ContainerAction.RESTART_PROJECT:
++                raise RemoteError(
++                    "The restart target or container inventory changed. Review the current status and confirm again."
++                )
+             raise RemoteError(
+                 "The remote target changed. Review the action and confirm again."
+             )
+ 
+     def start(self, mutation: Mutation, confirmation: str | None = None) -> Operation:
+         self._check_mutation(mutation)
+-        if mutation.action is ContainerAction.REMOVE_VOLUMES:
++        deadline = None
++        if mutation.action in (
++            ContainerAction.REMOVE_VOLUMES,
++            ContainerAction.RESTART_PROJECT,
++        ):
+             receipt = self._confirmations.pop(confirmation or "", None)
+             if receipt is None or receipt[0] != mutation or receipt[1] <= monotonic():
+-                raise RemoteError(
+-                    "Confirm permanent volume removal for this exact target before continuing."
++                message = (
++                    "Confirm the project restart for this exact target and inventory before continuing."
++                    if mutation.action is ContainerAction.RESTART_PROJECT
++                    else "Confirm permanent volume removal for this exact target before continuing."
+                 )
++                raise RemoteError(message)
++            deadline = receipt[1]
+         connection = self._connections[mutation.target]
+         operation = Operation(mutation)
+         self._active[operation.id] = operation
+         self.latest_operation = operation
+-        task = asyncio.create_task(self._run(operation, connection))
++        task = asyncio.create_task(self._run(operation, connection, deadline))
+         self._operations.add(task)
+         task.add_done_callback(self._operations.discard)
+         return operation
+ 
+-    async def _run(self, operation: Operation, connection: RemoteConnection) -> None:
++    async def _verify_restart(
++        self, mutation: Mutation, connection: RemoteConnection, deadline: float | None
++    ) -> None:
++        target = mutation.target
++        self._require_target(target)
++        if self._connections.get(target) is not connection:
++            raise RemoteError(
++                "SSH session changed. Refresh status and confirm the restart again."
++            )
++        accepted = await self._observe(target, connection)
++        self._require_target(target)
++        if (
++            not accepted
++            or self._connections.get(target) is not connection
++            or self.freshness(target) != "Current"
++            or self.snapshots[target].daemon_id != mutation.daemon_id
++            or self._restart_inventory(target) != mutation.restart_inventory
++        ):
++            raise RemoteError(
++                "The restart target or container inventory changed. Review the current status and confirm again."
++            )
++        if deadline is None or monotonic() >= deadline:
++            raise RemoteError(
++                "Restart confirmation expired. Review the current status and confirm again."
++            )
++
++    async def _run(
++        self, operation: Operation, connection: RemoteConnection, deadline: float | None
++    ) -> None:
+         mutation = operation.mutation
+         target = mutation.target
+         recorded = False
+@@ -425,6 +529,9 @@ class RemoteService:
+                 )
+                 raise
+             recorded = True
++            project_restart = mutation.action is ContainerAction.RESTART_PROJECT
++            if project_restart and not operation.cancelling and not self.audit_error:
++                await self._verify_restart(mutation, connection, deadline)
+             if operation.cancelling or self.audit_error:
+                 operation.status = OperationStatus.CANCELLED
+                 if self.audit_error:
+@@ -458,9 +565,20 @@ class RemoteService:
+             )
+         except RemoteError as error:
+             operation.status = (
+-                OperationStatus.UNKNOWN if error.unknown else OperationStatus.FAILED
++                OperationStatus.UNKNOWN
++                if error.unknown
++                or (
++                    mutation.action is ContainerAction.RESTART_PROJECT
++                    and operation.command is not None
++                )
++                else OperationStatus.FAILED
+             )
+             operation.diagnostic = str(error)
++            if (
++                mutation.action is ContainerAction.RESTART_PROJECT
++                and operation.status is OperationStatus.UNKNOWN
++            ):
++                operation.diagnostic += " Some containers may have changed state."
+         except Exception:
+             operation.status = (
+                 OperationStatus.UNKNOWN if operation.command else OperationStatus.FAILED
+@@ -469,6 +587,7 @@ class RemoteService:
+                 "The remote operation stopped unexpectedly. Refresh before continuing."
+             )
+         finally:
++            dispatched = operation.command is not None
+             operation.command = None
+             operation.finished = datetime.now(UTC)
+             if operation.status is OperationStatus.UNKNOWN:
+@@ -486,9 +605,26 @@ class RemoteService:
+                     not self._closing
+                     and target in self._targets
+                     and self.state(target) is ConnectionState.CONNECTED
++                    and (
++                        mutation.action is not ContainerAction.RESTART_PROJECT
++                        or dispatched
++                    )
+                 ):
+-                    await self._observe(target, connection)
++                    accepted = await self._observe(target, connection)
++                    if mutation.action is ContainerAction.RESTART_PROJECT:
++                        operation.restart_status_verified = accepted
++                        if not accepted:
++                            operation.diagnostic += (
++                                " Post-restart container status is unavailable."
++                            )
++                elif dispatched and mutation.action is ContainerAction.RESTART_PROJECT:
++                    operation.restart_status_verified = False
++                    operation.diagnostic += (
++                        " Post-restart container status is unavailable."
++                    )
+             except RemoteError as error:
++                if mutation.action is ContainerAction.RESTART_PROJECT:
++                    operation.restart_status_verified = False
+                 operation.diagnostic += f" Status refresh failed. {error}"
+             finally:
+                 self._active.pop(operation.id, None)
+@@ -502,36 +638,37 @@ class RemoteService:
+                 ):
+                     await self.transport.disconnect(target.ssh)
+ 
+-    def stream(self, target: RemoteTarget, service: str) -> LogSubscription:
++    def stream(self, target: RemoteTarget, service: str | None) -> LogSubscription:
+         self._require_target(target)
+         connection = self._connections.get(target)
+         snapshot = self.snapshots.get(target)
+         if (
+             connection is None
+             or snapshot is None
+-            or service not in snapshot.services
++            or (service is not None and service not in snapshot.services)
+             or self.state(target) is not ConnectionState.CONNECTED
+         ):
+             raise RemoteError(
+-                "Connect and refresh Compose status, then select an available service."
++                "Connect and refresh Compose status, then select a log scope."
+             )
+         subscription = LogSubscription(target, service)
+         subscription.task = asyncio.create_task(self._follow(subscription, connection))
+-        self._subscriptions.add(subscription.task)
+-        subscription.task.add_done_callback(self._subscriptions.discard)
++        self._subscriptions[subscription.task] = subscription
++        subscription.task.add_done_callback(self._subscriptions.pop)
+         return subscription
+ 
+     async def _follow(self, sub: LogSubscription, connection: RemoteConnection) -> None:
+         try:
+-            await self._logs.logs(
+-                sub.target, connection, sub.service, sub.buffer.append
++            await self._logs.logs(sub.target, connection, sub.service, sub.append)
++            sub.message = (
++                "Log stream ended." if sub.accepting else "Log stream stopped."
+             )
+-            sub.message = "Log stream ended."
+         except asyncio.CancelledError:
+             sub.message = "Log stream stopped."
+         except RemoteError as error:
+-            sub.message = str(error)
++            sub.message = str(error) if sub.accepting else "Log stream stopped."
+         finally:
++            sub.accepting = False
+             sub.buffer.parser.flush(end=True)
+ 
+     async def shutdown(self) -> None:
+@@ -539,8 +676,8 @@ class RemoteService:
+         for operation in tuple(self._active.values()):
+             operation.cancel()
+         subscriptions = tuple(self._subscriptions)
+-        for task in subscriptions:
+-            task.cancel()
++        for subscription in self._subscriptions.values():
++            subscription.cancel()
+         await asyncio.gather(
+             *subscriptions, *tuple(self._operations), return_exceptions=True
+         )
+diff --git a/src/devflow/domain/remote.py b/src/devflow/domain/remote.py
+index 37eaf66..634c793 100644
+--- a/src/devflow/domain/remote.py
++++ b/src/devflow/domain/remote.py
+@@ -189,6 +189,7 @@ class ContainerAction(StrEnum):
+     START = "Start"
+     STOP = "Stop"
+     RESTART = "Restart"
++    RESTART_PROJECT = "Restart project"
+     REMOVE_VOLUMES = "Remove project volumes"
+ 
+ 
+@@ -198,6 +199,7 @@ class Instance:
+     name: str
+     state: str
+     health: str | None = None
++    container_id: str | None = None
+ 
+ 
+ @dataclass(frozen=True)
+@@ -269,3 +271,4 @@ class LogRecord:
+     text: str
+     timestamp: str = ""
+     severity: str = ""
++    identified: bool = True
+diff --git a/src/devflow/integrations/compose.py b/src/devflow/integrations/compose.py
+index e7a678a..a28ba8a 100644
+--- a/src/devflow/integrations/compose.py
++++ b/src/devflow/integrations/compose.py
+@@ -38,7 +38,9 @@ LEGACY_HEALTH_TEMPLATE = (
+ )
+ 
+ type StatusRoute = tuple[int, SSHSettings, ComposeSettings]
+-LOG_PREFIX = re.compile(r"^(?P<source>[A-Za-z0-9_.-]+)\s+\| ?(?P<body>.*)$")
++LOG_PREFIX = re.compile(
++    r"^(?P<source>[A-Za-z0-9][A-Za-z0-9_.-]{0,127})\s+\| ?(?P<body>.*)$"
++)
+ TIMESTAMP = re.compile(
+     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))\s"
+ )
+@@ -87,7 +89,9 @@ def _health(value: object) -> str | None:
+     raise RemoteError("Compose returned invalid container health information.")
+ 
+ 
+-def _instance(row: dict[str, object], *, health: object = None) -> Instance:
++def _instance(
++    row: dict[str, object], *, health: object = None, container_id: object = None
++) -> Instance:
+     service, name, state = row["Service"], row["Name"], row["State"]
+     if (
+         not isinstance(service, str)
+@@ -97,11 +101,17 @@ def _instance(row: dict[str, object], *, health: object = None) -> Instance:
+         raise RemoteError("Compose returned incomplete container status.")
+     if state not in STATUS_STATES:
+         raise RemoteError("Compose returned an invalid container state.")
++    if container_id is not None and (
++        not isinstance(container_id, str)
++        or CONTAINER_ID.fullmatch(container_id) is None
++    ):
++        raise RemoteError("Compose returned an invalid container ID.")
+     return Instance(
+         service_name(service),
+         service_name(name.removeprefix("/")),
+         state,
+         _health(health),
++        container_id,
+     )
+ 
+ 
+@@ -114,22 +124,30 @@ def parse_instances(raw: bytes) -> tuple[Instance, ...]:
+             rows = json.loads(raw)
+         else:
+             rows = [json.loads(line) for line in raw.splitlines() if line.strip()]
+-        return tuple(_instance(row, health=row.get("Health")) for row in rows)
++        return tuple(
++            _instance(row, health=row.get("Health"), container_id=row.get("ID"))
++            for row in rows
++        )
+     except (ValueError, KeyError, TypeError, AttributeError):
+         raise RemoteError(
+             "Compose returned an unsupported container status format."
+         ) from None
+ 
+ 
+-def _status_options(help_output: bytes) -> tuple[str, ...]:
++def _advertised_options(help_output: bytes) -> set[str]:
+     try:
+         help_text = help_output.decode()
+     except UnicodeError:
+-        raise RemoteError("Compose returned unreadable status options.") from None
++        raise RemoteError("Compose returned unreadable command options.") from None
+     flags: set[str] = set()
+     for line in help_text.splitlines():
+         if declaration := STATUS_OPTION.match(line):
+             flags.update(flag for flag in declaration.groups() if flag)
++    return flags
++
++
++def _status_options(help_output: bytes) -> tuple[str, ...]:
++    flags = _advertised_options(help_output)
+     if {"--all", "--format"} <= flags:
+         return ("--all", "--format", "json")
+     quiet = "-q" if "-q" in flags else "--quiet" if "--quiet" in flags else None
+@@ -142,16 +160,23 @@ def _status_options(help_output: bytes) -> tuple[str, ...]:
+ 
+ 
+ def parse_log(source: str, line: str) -> LogRecord:
+-    if prefix := LOG_PREFIX.match(line):
+-        source = prefix["source"][:128]
++    prefix = LOG_PREFIX.match(line)
++    if prefix:
++        source = prefix["source"]
+         line = prefix["body"]
++    else:
++        source = f"Unidentified ({source})"
+     timestamp = ""
+     if match := TIMESTAMP.match(line):
+         timestamp = match[1]
+         line = line[match.end() :]
+     level = LEVEL.match(line)
+     return LogRecord(
+-        source, line, timestamp=timestamp, severity=level[1] if level else ""
++        source,
++        line,
++        timestamp=timestamp,
++        severity=level[1] if level else "",
++        identified=prefix is not None,
+     )
+ 
+ 
+@@ -314,7 +339,9 @@ class DockerCompose:
+             raw_health = await connection.capture(
+                 prefix + shlex.join([*inspect, LEGACY_HEALTH_TEMPLATE, container_id])
+             )
+-            return _instance(row, health=json.loads(raw_health))
++            return _instance(
++                row, health=json.loads(raw_health), container_id=container_id
++            )
+         except (ValueError, KeyError, TypeError, AttributeError):
+             raise RemoteError(
+                 "Legacy Compose status could not be interpreted."
+@@ -338,6 +365,12 @@ class DockerCompose:
+                 if service is None:
+                     raise RemoteError("Select a service to restart.")
+                 args = ["restart"]
++            case ContainerAction.RESTART_PROJECT:
++                if service is not None:
++                    raise RemoteError(
++                        "Project restart applies to the whole Compose project."
++                    )
++                args = ["restart"]
+             case ContainerAction.REMOVE_VOLUMES:
+                 if (
+                     target.compose is None
+@@ -364,23 +397,24 @@ class DockerCompose:
+         self,
+         target: RemoteTarget,
+         connection: RemoteConnection,
+-        service: str,
++        service: str | None,
+         consume: Callable[[LogRecord], None],
+     ) -> None:
+         def lines(source: str, chunk: str) -> None:
+             for line in chunk.splitlines():
+                 consume(parse_log(source, line))
+ 
+-        await connection.stream(
+-            compose_command(
+-                target,
+-                "logs",
+-                "--follow",
+-                "--timestamps",
+-                "--no-color",
+-                "--tail",
+-                str(target.logs.tail),
+-                service_name(service),
+-            ),
+-            lines,
++        selected = () if service is None else (service_name(service),)
++        advertised = _advertised_options(
++            await connection.capture(compose_command(target, "logs", "--help"))
++        )
++        options = ("--follow", "--timestamps", "--no-color", "--tail")
++        missing = [option for option in options if option not in advertised]
++        if missing:
++            raise RemoteError(
++                f"Compose logs is missing required options: {', '.join(missing)}."
++            )
++        command = compose_command(
++            target, "logs", *options, str(target.logs.tail), *selected
+         )
++        await connection.stream(command, lines)
+diff --git a/src/devflow/integrations/remote_contracts.py b/src/devflow/integrations/remote_contracts.py
+index 6fab311..2511fa6 100644
+--- a/src/devflow/integrations/remote_contracts.py
++++ b/src/devflow/integrations/remote_contracts.py
+@@ -78,6 +78,6 @@ class LogProvider(Protocol):
+         self,
+         target: RemoteTarget,
+         connection: RemoteConnection,
+-        service: str,
++        service: str | None,
+         consume: Callable[[LogRecord], None],
+     ) -> None: ...
+diff --git a/src/devflow/presentation/remote_controller.py b/src/devflow/presentation/remote_controller.py
+index e86f26d..3f91052 100644
+--- a/src/devflow/presentation/remote_controller.py
++++ b/src/devflow/presentation/remote_controller.py
+@@ -27,7 +27,7 @@ class RemoteController(QObject):
+         self.target: RemoteTarget | None = None
+         self.management_url: str | None = None
+         self.message = ""
+-        self.log_service = ""
++        self.log_service: str | None = None
+         self.log: LogSubscription | None = None
+         self.closing = False
+         self._tasks: set[asyncio.Task[None]] = set()
+@@ -90,7 +90,7 @@ class RemoteController(QObject):
+         )
+         if target != self.target:
+             self.stop_logs(clear=True)
+-            self.log_service = ""
++            self.log_service = None
+             self.message = ""
+         self.target = target
+         if path_error and target is None:
+@@ -194,7 +194,13 @@ class RemoteController(QObject):
+         if self.closing or self.target != mutation.target:
+             return
+         try:
+-            token = self.service.confirm_removal(mutation) if confirmed else None
++            token = None
++            if confirmed:
++                token = (
++                    self.service.confirm_restart(mutation)
++                    if mutation.action is ContainerAction.RESTART_PROJECT
++                    else self.service.confirm_removal(mutation)
++                )
+             self.service.start(mutation, token)
+             self.message = ""
+         except RemoteError as error:
+@@ -234,18 +240,13 @@ class RemoteController(QObject):
+ 
+         self._spawn(save())
+ 
+-    def select_log_service(self, service: str) -> None:
++    def select_log_service(self, service: str | None) -> None:
+         if service != self.log_service:
+             self.stop_logs(clear=True)
+             self.log_service = service
+ 
+     def start_logs(self) -> None:
+-        if (
+-            self.target
+-            and self.log_service
+-            and not self.closing
+-            and not (self.log and self.log.active)
+-        ):
++        if self.target and not self.closing and not (self.log and self.log.active):
+             try:
+                 self.log = self.service.stream(self.target, self.log_service)
+                 self.message = ""
+@@ -254,8 +255,8 @@ class RemoteController(QObject):
+             self.changed.emit()
+ 
+     def stop_logs(self, *, clear: bool = False) -> None:
+-        if self.log and self.log.active:
+-            self.log.task.cancel()
++        if self.log:
++            self.log.cancel()
+         if clear:
+             self.log = None
+ 
+diff --git a/src/devflow/presentation/remote_pages.py b/src/devflow/presentation/remote_pages.py
+index f5ade92..aa96d3c 100644
+--- a/src/devflow/presentation/remote_pages.py
++++ b/src/devflow/presentation/remote_pages.py
+@@ -22,6 +22,7 @@ from PySide6.QtWidgets import (
+     QWidget,
+ )
+ 
++from devflow.application.remote import Mutation
+ from devflow.domain.remote import ConnectionState, ContainerAction, OperationStatus
+ from devflow.presentation.components import label, page, panel
+ from devflow.presentation.remote_controller import RemoteController
+@@ -112,6 +113,12 @@ class ContainersPage(QWidget):
+             )
+             self._project_buttons.append(button)
+             project_actions.addWidget(button)
++        self.restart_project = QPushButton("Restart project…")
++        self.restart_project.clicked.connect(
++            lambda: self._request(ContainerAction.RESTART_PROJECT)
++        )
++        self._project_buttons.append(self.restart_project)
++        project_actions.addWidget(self.restart_project)
+         service_actions.addStretch()
+         self.remove = QPushButton("Remove project volumes…")
+         self.remove.clicked.connect(
+@@ -146,6 +153,9 @@ class ContainersPage(QWidget):
+         mutation = self.remote.prepare(action, name)
+         if mutation is None:
+             return
++        if action is ContainerAction.RESTART_PROJECT:
++            self._confirm_project_restart(mutation)
++            return
+         if name is not None:
+             self._confirm(
+                 f"{action.value} Compose service {name}?",
+@@ -164,6 +174,44 @@ class ContainersPage(QWidget):
+             lambda: self.remote.start(mutation, confirmed=True),
+         )
+ 
++    def _confirm_project_restart(self, mutation: Mutation) -> None:
++        target = mutation.target
++        inventory = mutation.restart_inventory
++        assert target.compose is not None and inventory is not None
++        rows = [
++            f"{item.name} · {item.service} · {item.state}"
++            + (f" · {item.health}" if item.health else "")
++            for item in inventory.instances
++        ]
++        preview = "\n".join(rows[:5]) if rows else "No container instances observed."
++        if len(rows) > 5:
++            preview += f"\n{len(rows) - 5} more in Show Details."
++        services = ", ".join(inventory.services[:6]) or "None observed"
++        if len(inventory.services) > 6:
++            services += f" + {len(inventory.services) - 6} more in Show Details"
++        details = "\n".join(
++            [
++                "Affected services",
++                *inventory.services,
++                "",
++                "Observed container instances",
++                *rows,
++            ]
++        )
++        self._confirm(
++            "Restart Compose project?",
++            f"Environment: {target.label}\n"
++            f"SSH endpoint: {target.endpoint}\n"
++            f"Compose project: {target.compose.project_name}\n\n"
++            f"Affected services: {services}\n"
++            f"Observed container instances ({len(rows)}):\n{preview}\n\n"
++            "Existing stopped containers may be started. Restart uses the existing "
++            "containers and images. Some Compose configuration changes require recreation.",
++            lambda: self.remote.start(mutation, confirmed=True),
++            details=details if len(rows) > 5 or len(inventory.services) > 6 else "",
++            confirm_label="Restart project",
++        )
++
+     def _acknowledge(self) -> None:
+         receipt = self.remote.prepare_acknowledgement()
+         if receipt is not None:
+@@ -176,17 +224,34 @@ class ContainersPage(QWidget):
+                 lambda: self.remote.acknowledge(receipt),
+             )
+ 
+-    def _confirm(self, title: str, text: str, action) -> None:
++    def _confirm(
++        self,
++        title: str,
++        text: str,
++        action,
++        *,
++        details: str = "",
++        confirm_label: str = "",
++    ) -> None:
+         if self._dialog:
+             return
+         dialog = QMessageBox(self)
+         self._dialog = dialog
+         dialog.setWindowTitle(title)
+         dialog.setTextFormat(Qt.TextFormat.PlainText)
+-        dialog.setText(text)
++        if confirm_label:
++            dialog.setText(title)
++            dialog.setInformativeText(text)
++        else:
++            dialog.setText(text)
+         dialog.setStandardButtons(
+             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+         )
++        if confirm_label:
++            dialog.button(QMessageBox.StandardButton.Yes).setText(confirm_label)
++            dialog.button(QMessageBox.StandardButton.No).setText("Cancel")
++        if details:
++            dialog.setDetailedText(details)
+         dialog.setDefaultButton(QMessageBox.StandardButton.No)
+ 
+         def finished(result: int) -> None:
+@@ -334,8 +399,8 @@ class LogsPage(QWidget):
+         body.addWidget(self.target)
+         tools = QHBoxLayout()
+         self.services = QComboBox()
+-        self.services.setAccessibleName("Compose service")
+-        self.services.currentTextChanged.connect(remote.select_log_service)
++        self.services.setAccessibleName("Compose log scope")
++        self.services.currentIndexChanged.connect(self._select_scope)
+         self.start = QPushButton("Start stream")
+         self.stop = QPushButton("Stop stream")
+         self.clear = QPushButton("Clear local")
+@@ -390,6 +455,10 @@ class LogsPage(QWidget):
+         remote.changed.connect(self.update_view)
+         self.update_view()
+ 
++    def _select_scope(self, index: int) -> None:
++        self.remote.select_log_service(self.services.itemData(index))
++        self.update_view()
++
+     def _clear(self) -> None:
+         if self.remote.log:
+             self.remote.log.buffer.clear()
+@@ -414,15 +483,19 @@ class LogsPage(QWidget):
+         snapshot = remote.service.snapshots.get(remote.target)
+         services = snapshot.services if snapshot else ()
+         if self._services != services or (
+-            services and self.services.currentText() != remote.log_service
++            services and self.services.currentData() != remote.log_service
+         ):
+             self._services = services
+             with QSignalBlocker(self.services):
+                 self.services.clear()
+-                self.services.addItems(services)
+-                if remote.log_service in services:
+-                    self.services.setCurrentText(remote.log_service)
+-            remote.select_log_service(self.services.currentText())
++                if services:
++                    self.services.addItem("All services", None)
++                for service in services:
++                    self.services.addItem(service, service)
++                index = self.services.findData(remote.log_service)
++                if index >= 0:
++                    self.services.setCurrentIndex(index)
++            remote.select_log_service(self.services.currentData())
+         sub = remote.log
+         self.start.setEnabled(
+             bool(
+@@ -463,7 +536,8 @@ class LogsPage(QWidget):
+         note = (
+             sub.message
+             if sub
+-            else remote.message or "Choose a service to follow its logs."
++            else remote.message
++            or "Choose All services or follow an individual service."
+         )
+         if buffer and buffer.discarded:
+             note += f" · {buffer.discarded:,} older buffered lines discarded"
+@@ -494,6 +568,17 @@ def operation_text(remote: RemoteController) -> str:
+         if operation.cancelling and operation.status is OperationStatus.RUNNING
+         else operation.status.value
+     )
++    if (
++        item.action is ContainerAction.RESTART_PROJECT
++        and operation.status is OperationStatus.COMPLETED
++    ):
++        status = "Restart command completed"
++        if operation.restart_status_verified is True:
++            status += " · Container status refreshed"
++        elif operation.restart_status_verified is None:
++            status += " · Refreshing container status"
++        else:
++            status += " · Container status unverified"
+     service = f" · {item.service}" if item.service else ""
+     message = f" · {operation.diagnostic}" if operation.diagnostic else ""
+     return (
+diff --git a/tests/test_compose_logs.py b/tests/test_compose_logs.py
+new file mode 100644
+index 0000000..788d126
+--- /dev/null
++++ b/tests/test_compose_logs.py
+@@ -0,0 +1,149 @@
++import asyncio
++import shlex
++
++import pytest
++
++from devflow.application.logs import LogBuffer
++from devflow.domain.remote import (
++    ComposeSettings,
++    LogRecord,
++    LogSettings,
++    RemoteTarget,
++    SSHSettings,
++)
++from devflow.integrations.compose import DockerCompose
++from devflow.integrations.redaction import StreamRedactor
++from devflow.integrations.remote_contracts import RemoteError
++
++# Synthetic options patterned after the standalone 1.23.1 discovery.
++LEGACY = b"""Usage: logs [options] [SERVICE...]
++Options:
++   --no-color          Produce monochrome output.
++   -f, --follow        Follow log output.
++   -t, --timestamps    Show timestamps.
++   --tail="all"        Number of lines to show.
++"""
++MODERN = b"""Options:
++   -f, --follow       Follow log output
++       --no-color     Produce monochrome output
++       --no-log-prefix  Do not print the prefix
++       --since string   Show logs since timestamp
++       --tail string    Number of lines to show
++   -t, --timestamps     Show timestamps
++"""
++
++
++def log_target(executable: str) -> RemoteTarget:
++    return RemoteTarget(
++        "project",
++        "fixture",
++        "Fixture",
++        SSHSettings(
++            hostname="127.0.0.1", username="fixture", known_hosts="known_hosts"
++        ),
++        ComposeSettings(
++            executable=executable,
++            directory="/fixture",
++            files=("compose.yaml",),
++            project_name="demo",
++        ),
++        LogSettings(tail=12),
++    )
++
++
++class LogsConnection:
++    identity = "fixture-host"
++
++    def __init__(self, help_output: bytes) -> None:
++        self.help_output = help_output
++        self.commands: list[list[str]] = []
++
++    async def capture(self, command: str, *, mutation: bool = False) -> bytes:
++        assert not mutation
++        self.commands.append(shlex.split(command))
++        assert self.commands[-1][-2:] == ["logs", "--help"]
++        return self.help_output
++
++    async def stream(self, command, consume) -> None:
++        self.commands.append(shlex.split(command))
++        redactor = StreamRedactor(("fixture-secret",))
++        for chunk in (
++            b"api-1 | 2026-01-10T09:00:00Z Trace",
++            b"back (most recent call last):\napi-2 | Traceback (most recent call last):\n",
++            b'api-1 |   File "/fixture/one.py", line 8\napi-2 |   File "/fixture/two.py", line 9\n',
++            b"ValueError: unknown source\napi-1 | ValueError: fixture-",
++            b"secret\napi-2 | RuntimeError: replica two\napi-1 | INFO recovered\napi-2 | INFO recovered\n",
++        ):
++            consume("stdout", redactor.feed(chunk))
++
++
++@pytest.mark.parametrize(
++    ("executable", "help_output"),
++    [("docker-compose", LEGACY), ("docker compose", MODERN)],
++)
++@pytest.mark.parametrize("service", [None, "api"])
++def test_compose_log_flags_scope_and_replica_output(
++    executable, help_output, service
++) -> None:
++    connection = LogsConnection(help_output)
++    buffer = LogBuffer(capacity=8)
++    asyncio.run(
++        DockerCompose().logs(log_target(executable), connection, service, buffer.append)
++    )
++    assert connection.commands[-1][3:] == [
++        *executable.split(),
++        "--project-name",
++        "demo",
++        "--file",
++        "/fixture/compose.yaml",
++        "logs",
++        "--follow",
++        "--timestamps",
++        "--no-color",
++        "--tail",
++        "12",
++        *([service] if service else []),
++    ]
++    assert len(buffer.records) == 8 and buffer.discarded == 1
++    traces = {trace.source: trace for trace in buffer.parser.detected}
++    assert [frame.file for frame in traces["api-1"].frames] == ["/fixture/one.py"]
++    assert [frame.file for frame in traces["api-2"].frames] == ["/fixture/two.py"]
++    assert traces["api-1"].exceptions == ("ValueError: [redacted]",)
++    assert traces["api-2"].exceptions == ("RuntimeError: replica two",)
++    assert not any("unknown source" in trace.context for trace in traces.values())
++    unidentified = next(item for item in buffer.records if not item.identified)
++    assert (
++        unidentified.source == "Unidentified (stdout)"
++        and unidentified.text == "ValueError: unknown source"
++    )
++    assert "fixture-secret" not in repr(buffer.records)
++
++
++@pytest.mark.parametrize(
++    "missing", [b"--tail", b"--timestamps", b"--follow", b"--no-color"]
++)
++def test_missing_log_option_fails_before_stream_open(missing: bytes) -> None:
++    help_output = b"\n".join(
++        line for line in LEGACY.splitlines() if missing not in line
++    )
++    connection = LogsConnection(help_output)
++    with pytest.raises(RemoteError, match=missing.decode()):
++        asyncio.run(
++            DockerCompose().logs(
++                log_target("docker-compose"), connection, None, lambda _: None
++            )
++        )
++    assert len(connection.commands) == 1
++
++
++def test_unidentified_tracebacks_never_assemble_even_when_truncated() -> None:
++    buffer = LogBuffer(record_limit=32)
++    for line in (
++        "Traceback (most recent call last):",
++        '  File "/fixture/unidentified.py", line 8',
++        "ValueError: cannot attribute to a replica",
++    ):
++        buffer.append(LogRecord("Unidentified (stdout)", line, identified=False))
++    buffer.parser.flush(end=True)
++    assert all(not record.identified for record in buffer.records)
++    assert not buffer.parser.detected
+diff --git a/tests/test_remote_operations.py b/tests/test_remote_operations.py
+index 0f1ff74..56f21eb 100644
+--- a/tests/test_remote_operations.py
++++ b/tests/test_remote_operations.py
+@@ -14,6 +14,7 @@ from devflow.domain.remote import (
+     ConnectionState,
+     ContainerAction,
+     Instance,
++    LogRecord,
+     LogSettings,
+     OperationStatus,
+     RemoteTarget,
+@@ -686,3 +687,316 @@ def test_config_edits_cannot_bypass_unknown_guard_and_host_key_rotation_can_be_r
+         await recovered.shutdown()
+ 
+     asyncio.run(check())
++
++
++class RestartProvider(Provider):
++    def __init__(self, states: tuple[str, ...] = ("running", "exited")) -> None:
++        super().__init__()
++        self.daemon_id: str | None = "fixture-daemon"
++        self.inventory = tuple(
++            Instance(
++                "api" if index == 1 else "worker",
++                f"fixture-{index}",
++                state,
++                container_id=f"{index:064x}",
++            )
++            for index, state in enumerate(states, 1)
++        )
++        self.status_calls = 0
++        self.status_failure: int | None = None
++        self.mutation_error: RemoteError | None = None
++
++    async def status(self, target, connection) -> Snapshot:
++        self.status_calls += 1
++        if self.status_calls == self.status_failure:
++            raise RemoteError("Fixture status failure.")
++        return Snapshot(
++            ("api", "worker"), self.inventory, datetime.now(UTC), self.daemon_id
++        )
++
++    async def mutate(
++        self, target, connection, action, service, *, expected_daemon=None
++    ) -> None:
++        await super().mutate(
++            target, connection, action, service, expected_daemon=expected_daemon
++        )
++        if self.mutation_error:
++            self.inventory = tuple(
++                replace(row, state="running") for row in self.inventory
++            )
++            raise self.mutation_error
++
++
++async def setup_restart(service: RemoteService, item: RemoteTarget) -> None:
++    await service.initialize()
++    service.configure({item})
++    await service.refresh(item)
++
++
++@pytest.mark.parametrize("states", [("exited", "exited"), ("exited", "running")])
++def test_restart_requires_confirmation_for_the_observed_inventory(
++    states: tuple[str, ...],
++) -> None:
++    async def check() -> None:
++        provider, audit = RestartProvider(states), Audit()
++        service = RemoteService(Transport(), provider, provider, audit)
++        item = target()
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        assert request.restart_inventory is not None
++        assert tuple(row.state for row in request.restart_inventory.instances) == states
++        assert request.restart_inventory.services == ("api", "worker")
++        with pytest.raises(RemoteError, match="Confirm the project restart"):
++            service.start(request)
++        token = service.confirm_restart(request)
++        operation = service.start(request, token)
++        with pytest.raises(RemoteError, match="already active"):
++            service.prepare(item, ContainerAction.RESTART, "api")
++        await asyncio.wait_for(provider.started.wait(), 2)
++        assert audit.rows[0][-2] == "Running"
++        assert provider.status_calls == 2
++        provider.finish.set()
++        await finish(service)
++        assert operation.status is OperationStatus.COMPLETED
++        assert operation.restart_status_verified is True
++        assert provider.status_calls == 3
++        assert provider.mutations == [(item, ContainerAction.RESTART_PROJECT, None)]
++        with pytest.raises(RemoteError, match="Confirm the project restart"):
++            service.start(request, token)
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++@pytest.mark.parametrize("executable", ["docker-compose", "docker compose"])
++def test_project_restart_uses_native_restart_without_service(executable: str) -> None:
++    async def check() -> None:
++        provider, connection = DockerCompose(), CapturedConnection()
++        item = target(executable=executable)
++        await provider.mutate(item, connection, ContainerAction.RESTART_PROJECT, None)
++        assert connection.commands == [(compose_command(item, "restart"), True)]
++        with pytest.raises(RemoteError, match="whole Compose project"):
++            await provider.mutate(
++                item, connection, ContainerAction.RESTART_PROJECT, "api"
++            )
++        assert len(connection.commands) == 1
++
++    asyncio.run(check())
++
++
++@pytest.mark.parametrize(
++    "change", ["new-container", "state", "daemon", "stale", "session"]
++)
++def test_changed_or_stale_restart_review_cannot_be_confirmed(change: str) -> None:
++    async def check() -> None:
++        provider, transport = RestartProvider(), Transport()
++        service = RemoteService(transport, provider, provider, Audit())
++        item = target()
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        first, second = provider.inventory
++        if change == "new-container":
++            provider.inventory = (replace(first, container_id="f" * 64), second)
++        elif change == "state":
++            provider.inventory = (first, replace(second, state="running"))
++        elif change == "daemon":
++            provider.daemon_id = "other-daemon"
++        elif change == "session":
++            await service.disconnect(item)
++            transport.connection = CapturedConnection()
++        await service.refresh(item)
++        if change == "stale":
++            service.snapshots[item] = replace(
++                service.snapshots[item],
++                observed_at=datetime.now(UTC) - timedelta(minutes=5),
++            )
++        with pytest.raises(RemoteError, match="confirm again|Refresh current"):
++            service.confirm_restart(request)
++        assert not provider.mutations
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++def test_restart_rechecks_inventory_after_initial_audit() -> None:
++    class InventoryChanged(Audit):
++        async def record(self, values: tuple, **identity) -> None:
++            await super().record(values, **identity)
++            if values[-2] == "Running":
++                provider.inventory = provider.inventory[:1]
++
++    provider = RestartProvider()
++
++    async def check() -> None:
++        service = RemoteService(Transport(), provider, provider, InventoryChanged())
++        item = target()
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        operation = service.start(request, service.confirm_restart(request))
++        await finish(service)
++        assert operation.status is OperationStatus.FAILED
++        assert "inventory changed" in operation.diagnostic
++        assert service.snapshots[item].instances == provider.inventory
++        assert not provider.mutations
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++def test_project_restart_confirmation_expires_before_dispatch(
++    monkeypatch: pytest.MonkeyPatch,
++) -> None:
++    now = 0.0
++    monkeypatch.setattr("devflow.application.remote.monotonic", lambda: now)
++
++    class SlowAudit(Audit):
++        async def record(self, values: tuple, **identity) -> None:
++            nonlocal now
++            await super().record(values, **identity)
++            now += 60
++
++    async def check() -> None:
++        provider = RestartProvider()
++        service = RemoteService(Transport(), provider, provider, SlowAudit())
++        item = target()
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        operation = service.start(request, service.confirm_restart(request))
++        await finish(service)
++        assert "confirmation expired" in operation.diagnostic
++        assert not provider.mutations
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++@pytest.mark.parametrize("executable", ["docker-compose", "docker compose"])
++def test_partial_restart_failure_persists_unknown_and_blocks_another_action(
++    tmp_path, executable
++) -> None:
++    async def check() -> None:
++        path = tmp_path / "restart.sqlite3"
++        provider = RestartProvider()
++        item = target(executable=executable)
++        if executable == "docker-compose":
++            provider.daemon_id = None
++        provider.mutation_error = RemoteError("Restart exited nonzero.", exit_code=1)
++        provider.finish.set()
++        service = RemoteService(
++            Transport(), provider, provider, SQLiteRemoteAudit(path)
++        )
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        operation = service.start(request, service.confirm_restart(request))
++        await finish(service)
++        assert operation.status is OperationStatus.UNKNOWN
++        assert "Some containers may have changed state" in operation.diagnostic
++        assert operation.restart_status_verified is True
++        assert all(row.state == "running" for row in service.snapshots[item].instances)
++        await service.shutdown()
++
++        service = RemoteService(
++            Transport(), provider, provider, SQLiteRemoteAudit(path)
++        )
++        await setup_restart(service, item)
++        assert service.unresolved(item).id == operation.id
++        with pytest.raises(RemoteError, match="previous unknown outcome"):
++            service.prepare(item, ContainerAction.STOP, "api")
++        if executable == "docker-compose":
++            with pytest.raises(
++                RemoteError, match="could not verify the original Docker target"
++            ):
++                service.prepare_acknowledgement(item)
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++@pytest.mark.parametrize("stage", ["initial", "final"])
++def test_project_restart_audit_failure_remains_fail_closed(tmp_path, stage) -> None:
++    async def check() -> None:
++        path = tmp_path / "restart.sqlite3"
++        provider = RestartProvider()
++        service = RemoteService(
++            Transport(), provider, provider, FaultingAudit(path, stage)
++        )
++        item = target()
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        operation = service.start(request, service.confirm_restart(request))
++        provider.finish.set()
++        await finish(service)
++        assert bool(provider.mutations) == (stage == "final")
++        assert f"{stage} audit write failure" in operation.diagnostic
++        with pytest.raises(RemoteError, match="Restart DevFlow"):
++            service.prepare(item, ContainerAction.RESTART, "api")
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++@pytest.mark.parametrize("stage", ["before", "after"])
++def test_restart_status_refresh_failure_is_not_verification(stage: str) -> None:
++    async def check() -> None:
++        provider = RestartProvider()
++        provider.status_failure = 2 if stage == "before" else 3
++        service = RemoteService(Transport(), provider, provider, Audit())
++        item = target()
++        await setup_restart(service, item)
++        request = service.prepare(item, ContainerAction.RESTART_PROJECT, None)
++        operation = service.start(request, service.confirm_restart(request))
++        provider.finish.set()
++        await finish(service)
++        assert operation.status is (
++            OperationStatus.FAILED if stage == "before" else OperationStatus.COMPLETED
++        )
++        assert "Fixture status failure." in operation.diagnostic
++        assert service.freshness(item) == "Stale"
++        assert bool(provider.mutations) == (stage == "after")
++        assert operation.restart_status_verified is (
++            None if stage == "before" else False
++        )
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++def test_cancelled_subscription_rejects_late_records_after_scope_switch() -> None:
++    class LateProvider(Provider):
++        def __init__(self) -> None:
++            super().__init__()
++            self.receivers = asyncio.Queue()
++            self.late = asyncio.Event()
++
++        async def logs(self, target, connection, service, consume) -> None:
++            consume(LogRecord(service or "replica-one", "Buffered line"))
++            await self.receivers.put(consume)
++            try:
++                await asyncio.Event().wait()
++            except asyncio.CancelledError:
++                consume(LogRecord("replica-one", "Delayed cancellation output"))
++                self.late.set()
++
++    async def check() -> None:
++        provider = LateProvider()
++        service = RemoteService(Transport(), provider, provider, Audit())
++        item = target()
++        await setup_restart(service, item)
++        first = service.stream(item, None)
++        emit_late = await asyncio.wait_for(provider.receivers.get(), 2)
++        first.cancel()
++        second = service.stream(item, "api")
++        await asyncio.wait_for(provider.receivers.get(), 2)
++        await asyncio.wait_for(provider.late.wait(), 2)
++        emit_late(LogRecord("replica-one", "Delayed after shutdown"))
++        await first.task
++        assert first.message == "Log stream stopped."
++        assert [row.text for row in first.buffer.records] == ["Buffered line"]
++        assert [row.source for row in second.buffer.records] == ["api"]
++        assert not provider.mutations
++        await service.disconnect(item)
++        await second.task
++        assert not second.active
++        await service.shutdown()
++
++    asyncio.run(check())
+diff --git a/tests/test_remote_ssh.py b/tests/test_remote_ssh.py
+index 5b06999..bab9a12 100644
+--- a/tests/test_remote_ssh.py
++++ b/tests/test_remote_ssh.py
+@@ -6,16 +6,21 @@ from unittest.mock import Mock
+ import asyncssh
+ import pytest
+ 
++from devflow.application.logs import LogBuffer
++from devflow.application.remote import RemoteService
+ from devflow.domain.remote import (
+     ComposeSettings,
+     ConnectionState,
++    ContainerAction,
+     LogSettings,
++    OperationStatus,
+     RemoteTarget,
+     SSHSettings,
+ )
+ from devflow.integrations.compose import DockerCompose
+ from devflow.integrations.remote_contracts import RemoteError
+ from devflow.integrations.ssh import AsyncSSHTransport, SSHConnection
++from devflow.persistence.remote_audit import SQLiteRemoteAudit
+ 
+ DEMO = runpy.run_path(str(Path(__file__).parents[1] / "examples" / "remote_demo.py"))
+ 
+@@ -227,6 +232,101 @@ def test_stream_redaction_command_timeout_and_remote_disconnection(
+     asyncio.run(check())
+ 
+ 
++def test_combined_observation_cancels_without_changing_loopback_compose_state(
++    tmp_path: Path,
++) -> None:
++    async def check() -> None:
++        server, fixture, _ = await DEMO["start_server"](tmp_path)
++        transport = AsyncSSHTransport(Credentials())
++        ssh = settings(tmp_path, server.get_port())
++        target = RemoteTarget(
++            "fixture",
++            "remote",
++            "Fixture",
++            ssh,
++            ComposeSettings(
++                directory="/fixture", files=("compose.yaml",), project_name="demo"
++            ),
++            LogSettings(),
++        )
++        async with server:
++            connection = await transport.connect(ssh)
++            compose = DockerCompose()
++            before = await compose.status(target, connection)
++            buffer = LogBuffer()
++            stream = asyncio.create_task(
++                compose.logs(target, connection, None, buffer.append)
++            )
++            try:
++                async with asyncio.timeout(2):
++                    while len(buffer.parser.detected) < 2:
++                        await asyncio.sleep(0.01)
++                assert {trace.source for trace in buffer.parser.detected} == {
++                    "demo-api-1",
++                    "demo-api-2",
++                }
++                assert any(not item.identified for item in buffer.records)
++                assert any("[redacted]" in item.text for item in buffer.records)
++            finally:
++                stream.cancel()
++                with pytest.raises(asyncio.CancelledError):
++                    await stream
++            after = await compose.status(target, connection)
++            assert before.instances == after.instances
++            async with asyncio.timeout(2):
++                while fixture.channels:
++                    await asyncio.sleep(0.01)
++            await transport.shutdown()
++
++    asyncio.run(check())
++
++
++def test_confirmed_project_restart_on_loopback_compose(tmp_path: Path) -> None:
++    async def check() -> None:
++        server, fixture, _ = await DEMO["start_server"](tmp_path)
++        ssh = settings(tmp_path, server.get_port())
++        target = RemoteTarget(
++            "fixture",
++            "remote",
++            "Fixture",
++            ssh,
++            ComposeSettings(
++                directory="/fixture", files=("compose.yaml",), project_name="demo"
++            ),
++            LogSettings(),
++        )
++        compose = DockerCompose()
++        service = RemoteService(
++            AsyncSSHTransport(Credentials()),
++            compose,
++            compose,
++            SQLiteRemoteAudit(tmp_path / "audit.db"),
++        )
++        async with server:
++            try:
++                await service.initialize()
++                service.configure({target})
++                await service.refresh(target)
++                assert fixture.states == {"api": "running", "worker": "exited"}
++                request = service.prepare(target, ContainerAction.RESTART_PROJECT, None)
++                assert request.daemon_id == "fixture-daemon"
++                operation = service.start(request, service.confirm_restart(request))
++                async with asyncio.timeout(3):
++                    while service.active:
++                        await asyncio.sleep(0.01)
++                assert operation.status is OperationStatus.COMPLETED
++                assert operation.restart_status_verified is True
++                assert fixture.states == {"api": "running", "worker": "running"}
++                assert all(
++                    row.state == "running"
++                    for row in service.snapshots[target].instances
++                )
++            finally:
++                await service.shutdown()
++
++    asyncio.run(check())
++
++
+ def test_authentication_with_disposable_ssh_agent(
+     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+ ) -> None:

@@ -13,6 +13,7 @@ from devflow.application.sync import ActiveRun
 from devflow.domain.configuration import LaunchKind
 from devflow.presentation.components import label, page, panel
 from devflow.presentation.controller import DesktopController
+from devflow.presentation.remote_controller import RemoteController
 
 LAUNCH_LABELS = {
     LaunchKind.PYCHARM: "PyCharm",
@@ -117,6 +118,9 @@ class Dashboard(QWidget):
         launch_column.addWidget(self.launch_feedback)
         tools_row.addLayout(launch_column)
         content.addWidget(tools)
+        self.remote_info = label("", role="muted", wrap=True)
+        self.remote_info.hide()
+        content.addWidget(self.remote_info)
 
         console, console_layout = panel()
         header = QHBoxLayout()
@@ -203,6 +207,27 @@ class Dashboard(QWidget):
             )
         else:
             self.git_summary.setText("Clean working tree")
+
+    def show_remote(self, remote: RemoteController) -> None:
+        target = remote.target
+        self.remote_info.setVisible(target is not None)
+        if target is None:
+            return
+        snapshot = remote.service.snapshots.get(target)
+        text = f"SSH {remote.state.value.lower()} · {target.endpoint}"
+        if snapshot:
+            running = len(
+                {item.service for item in snapshot.instances if item.state == "running"}
+            )
+            text += f" · {running}/{len(snapshot.services)} services running ({remote.service.freshness(target).lower()})"
+        elif target.compose:
+            text += " · Container status unavailable"
+        if remote.service.active:
+            text += " · Remote operation active"
+        if remote.log and remote.log.buffer.parser.detected:
+            error = remote.log.buffer.parser.detected[-1].exceptions[-1]
+            text += f" · Recent error: {error[:120]}"
+        self.remote_info.setText(text)
 
     def show_launch(self, controller: DesktopController) -> None:
         for kind, button in self.launch_buttons.items():

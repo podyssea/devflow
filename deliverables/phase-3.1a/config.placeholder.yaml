@@ -1,0 +1,47 @@
+# Sanitised copy of the private profile structure.
+schema_version: 1
+
+projects:
+  - id: local-demo
+    name: Local Demo
+    directory: "/ABSOLUTE/PATH/TO/PROJECT"
+    git_directory: "/ABSOLUTE/PATH/TO/PROJECT"
+    launchers:
+      pycharm:
+        bundle_id: com.jetbrains.pycharm
+      finder:
+        bundle_id: com.apple.finder
+      terminal:
+        bundle_id: com.apple.Terminal
+      tableplus:
+        bundle_id: com.tinyapp.TablePlus
+    environments:
+      - id: development
+        name: Development
+        sync_workflow: sync-disabled
+        ssh:
+          hostname: development.example.invalid
+          port: 22
+          username: development-account
+          known_hosts: development_known_hosts
+          auth: agent
+        management_url: "http://management.example.invalid:9001/"
+        # Compose remains unset.
+
+workflows:
+  - id: sync-disabled
+    name: Sync disabled during local verification
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: ["-c", "echo 'Sync disabled during local verification' >&2; exit 1"]
+  - id: project-sync
+    name: Inactive real project sync
+    step:
+      type: local_command
+      command:
+        executable: ./dev_syncer.sh
+        args: ["development-account"]
+        working_directory: "/ABSOLUTE/PATH/TO/PROJECT"
+        timeout_seconds: 300

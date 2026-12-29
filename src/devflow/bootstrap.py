@@ -6,18 +6,24 @@ from PySide6.QtWidgets import QApplication, QMessageBox
 from qasync import QEventLoop
 
 from devflow.application.developer_tools import DeveloperTools
+from devflow.application.remote import RemoteService
 from devflow.application.sync import SyncService
+from devflow.integrations.compose import DockerCompose
 from devflow.integrations.git_status import LocalGitStatus
 from devflow.integrations.local_command import AsyncLocalCommand
 from devflow.integrations.macos_launch import MacOSLauncher
+from devflow.integrations.ssh import AsyncSSHTransport
 from devflow.persistence.configuration import YamlConfiguration
 from devflow.persistence.history import SQLiteRunHistory
+from devflow.persistence.keychain import MacKeychain
 from devflow.persistence.location import (
     DataDirectoryBusy,
     data_directory,
     lock_data_directory,
 )
+from devflow.persistence.remote_audit import SQLiteRemoteAudit
 from devflow.presentation.controller import DesktopController
+from devflow.presentation.remote_controller import RemoteController
 from devflow.presentation.theme import apply_theme
 from devflow.presentation.tray import MenuBar
 from devflow.presentation.window import MainWindow
@@ -71,7 +77,19 @@ def launch() -> int:
 async def run_desktop(
     app: DevFlowApplication, service: SyncService, tools: DeveloperTools
 ) -> None:
-    controller = DesktopController(service, tools)
+    directory = service.configuration_path.parent
+    compose = DockerCompose()
+    remote = RemoteController(
+        RemoteService(
+            AsyncSSHTransport(MacKeychain()),
+            compose,
+            compose,
+            SQLiteRemoteAudit(directory / "history.sqlite3"),
+        ),
+        directory,
+    )
+    await remote.initialize()
+    controller = DesktopController(service, tools, remote)
     window = MainWindow(controller)
     tray = MenuBar(controller)
     tray.open_requested.connect(window.restore)

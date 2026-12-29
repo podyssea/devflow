@@ -1,0 +1,1476 @@
+diff --git a/ARCHITECTURE.md b/ARCHITECTURE.md
+index 2a5803c..c2e67ac 100644
+--- a/ARCHITECTURE.md
++++ b/ARCHITECTURE.md
+@@ -47,7 +47,13 @@ The Git adapter reads porcelain v2 status with optional locks and filesystem mon
+ 
+ Optional SSH, Compose, log, and management URL settings extend YAML version 1. The SSH adapter accepts an explicit agent or key file and a configured OpenSSH trust file. It requires an enrolled public key for the exact endpoint and does not inherit ambient SSH client configuration. A key-file passphrase may be resolved through the native macOS Keychain adapter. The credential reference is an account name under the DevFlow SSH service.
+ 
+-The remote service binds mutations to a resolved target and a verified host identity. It serializes requests by verified host and Compose project. Opt-in volume removal requires a short-lived single-use confirmation tied to that action and target. SQLite records metadata for each remote operation and retains unknown outcomes after interruption. Read-only refreshes reconcile observed state, while explicit acknowledgement is needed to release an unknown-operation guard during the current session.
++The remote service binds mutations to a resolved target and a verified SSH session and persists the operation before dispatch. Active and unresolved operations conservatively block the same Compose project name across all endpoints and Docker daemons in one DevFlow data directory. The original logical environment and execution route also help catch configuration changes. Shared SSH host keys establish transport trust and do not establish daemon equivalence. Name matching can create false-positive conflicts across unrelated daemons.
++
++SQLite recovers interrupted entries as unknown and restores the application guard on startup. Acknowledgement binds a specific audit ID to a fresh observation of the original endpoint, Compose execution route, and daemon ID. The Docker CLI plugin queries and checks that ID using the same executable and working directory. Legacy records without sufficient evidence remain blocked. An independently verified host-key rotation can be followed by a fresh observation of the same route and daemon. A receipt records the observation and the current verified SSH key separately, leaving the original unknown outcome and target evidence intact. The UI requires independent operator verification and the application rejects acknowledgement on evidence of ongoing work. A fresh container observation does not confirm the remote command outcome or establish that a remote command has stopped.
++
++Audit recovery and operation write failures put remote mutations in a failed-closed state while leaving read-only monitoring available. A failed acknowledgement leaves its original guard active. DevFlow does not coordinate operations from other data directories or external tools. A reported daemon ID and an execution route are evidence from the verified remote host, with limits when host configuration or daemon identity changes.
++
++Opt-in volume removal requires a short-lived single-use confirmation tied to that action and target. Start uses `up --detach --no-recreate --no-build`. Stop and restart leave volumes in place, and restart does not rebuild images. Configuration changes may require recreation outside these lifecycle actions.
+ 
+ Container observations carry their last refresh time. A disconnected target, failed refresh, or expired observation is stale. Monitoring can reconnect with three backoff attempts per outage. A successful reconnect refreshes the selected environment and never replays a dispatched mutation. The Qt lifecycle waits for local and remote shutdown before releasing the application lock.
+ 
+diff --git a/README.md b/README.md
+index 1bc001c..18233d3 100644
+--- a/README.md
++++ b/README.md
+@@ -101,10 +101,18 @@ management_url: https://demo.example.invalid/containers
+ - **Host enrollment.** Obtain the host public key and its expected SHA-256 fingerprint through an independently trusted source. Check the public key with `ssh-keygen -lf host-public-key.pub -E sha256`. After the fingerprint matches, add the public key to the configured OpenSSH `known_hosts` file for the exact hostname, or `[hostname]:port` for a non-default port. DevFlow rejects unknown, changed, and revoked keys. Follow the same independent verification process for rotation. Local SSH file paths are relative to the YAML directory unless absolute.
+ - **Authentication.** `auth: agent` uses keys from the local socket pointed to by `SSH_AUTH_SOCK`. For `auth: key_file`, set `key_file` to an existing private key path. For a passphrase-protected key, set `passphrase_ref` to an account name and use `uv run keyring set 'DevFlow SSH' YOUR_REFERENCE` to enter the passphrase interactively. DevFlow reads the macOS Keychain directly and keeps credentials and key contents out of configuration and history.
+ - **Compose.** Choose `docker compose` or `docker-compose`. Optional `binary` sets an absolute executable path on the remote host. The remote `directory` must be absolute. Relative Compose file paths are resolved in that directory. DevFlow uses the target account's Docker daemon and requires permission to run Compose there. Validate the daemon, executable, project name, file permissions, and CLI capabilities in an isolated environment before adopting a real target.
+-- **Operations.** Project and service start use detached Compose up without rebuilding images or recreating existing containers. Stop leaves containers in place. Service restart uses Compose restart. Volume removal is a separate opt-in action with explicit permanent data-loss confirmation. It is disabled in the default configuration and demo. The normal controls preserve volumes.
+-- **Freshness and cancellation.** The Containers page shows the timestamp of the last successful observation. A disconnect or old observation makes it stale. Read-only monitoring can reconnect with up to three backoff attempts per outage. A dispatched mutation is never automatically retried. Cancelling observation does not confirm the remote process stopped. After an unknown outcome, refresh status and independently verify the previous command has ended before acknowledging it in Containers. The audit entry retains the unknown outcome.
++- **Operations.** Start uses `up --detach --no-recreate --no-build`. Stop leaves containers in place. Restart uses Compose restart and leaves existing images in place. Configuration changes may require recreation, which is outside the current controls. Ordinary lifecycle actions preserve volumes. The Containers summary counts services. Each table row represents a container instance when one exists. Service actions apply to the selected service and its replicas, as shown before dispatch. Volume removal is a separate opt-in action with an explicit data-loss confirmation and stays disabled in the default configuration and demo.
++- **Freshness and cancellation.** The Containers page shows the timestamp of the last successful observation. A disconnect or old observation makes it stale. Read-only monitoring can reconnect with up to three backoff attempts per outage. A dispatched mutation is never automatically retried. Cancelling observation does not confirm the remote process stopped. After an unknown outcome, restart protection remains in effect. Refresh the original target and independently verify the previous command has ended before acknowledging it in Containers. Fresh status shows observed state and cannot establish whether the command completed or is still running. DevFlow blocks acknowledgement when it sees ongoing work or cannot verify the original target. The acknowledgement is stored separately and the audit entry retains its original outcome.
+ - **Logs.** Streams stay in memory and are scoped to one environment and service. Clear local removes the local display. Search and copy operate on redacted output. Older records are discarded at the buffer limit. An oversized line can suppress its stream until it is restarted so partial secrets are not emitted. Traceback parsing is deterministic and recognizes ordinary Python stacks and common chained exceptions.
+ 
++### Remote target conflicts and audit recovery
++
++DevFlow conservatively blocks matching Compose project names within the same application data directory. This can temporarily block unrelated Docker daemons that use the same project name. A guard also follows the original project and environment IDs through configuration changes. Sharing an SSH host key is insufficient to identify a Docker target.
++
++Acknowledgement requires the original SSH endpoint and Compose execution route and a fresh observation of the original Docker daemon. For the Docker CLI plugin, DevFlow uses the same executable and working directory to query the Docker daemon ID and check it before a guarded command. Independently verified SSH host-key rotation can be followed by a fresh observation when the execution route and daemon still match. Changes to the Docker context or daemon can prevent acknowledgement. Separate Compose executables and installations without a reliable daemon ID can still report status, but an unknown operation recorded without that ID stays blocked. DevFlow cannot reconcile independent app data directories, external tools, or daemon identity reuse.
++
++Upgrading the audit database keeps existing history and adds a separate acknowledgement table. Old unresolved rows with insufficient target identity remain protected. The UI offers no override for unverifiable rows. If remote audit recovery or an operation audit write fails, restore access to the application data directory and restart DevFlow before retrying remote mutations.
++
+ ## Development checks
+ 
+ ```sh
+diff --git a/examples/remote_demo.py b/examples/remote_demo.py
+index 26cfd8f..21ef0e9 100644
+--- a/examples/remote_demo.py
++++ b/examples/remote_demo.py
+@@ -13,6 +13,8 @@ import asyncssh
+ import yaml
+ 
+ SERVICES = ("api", "worker")
++FIXTURE_DAEMON = "fixture-daemon"
++DAEMON_PROBE = "docker info --format '{{.ID}}'"
+ 
+ 
+ class DemoCompose:
+@@ -23,7 +25,18 @@ class DemoCompose:
+     async def handle(self, process: asyncssh.SSHServerProcess[str]) -> None:
+         self.channels += 1
+         try:
+-            tokens = shlex.split(process.command or "")
++            command = process.command or ""
++            if command == f"cd /fixture && {DAEMON_PROBE}":
++                process.stdout.write(f"{FIXTURE_DAEMON}\n")
++                process.exit(0)
++                return
++            guarded = (
++                f"cd /fixture && ( daemon_id=$({DAEMON_PROBE}) && "
++                f'[ "$daemon_id" = {FIXTURE_DAEMON} ] || exit 75; exec '
++            )
++            if command.startswith(guarded) and command.endswith(" )"):
++                command = f"cd /fixture && {command[len(guarded) : -2]}"
++            tokens = shlex.split(command)
+             prefix = [
+                 "cd",
+                 "/fixture",
+diff --git a/src/devflow/application/remote.py b/src/devflow/application/remote.py
+index fff2b50..dcf544e 100644
+--- a/src/devflow/application/remote.py
++++ b/src/devflow/application/remote.py
+@@ -7,12 +7,14 @@ from uuid import uuid4
+ 
+ from devflow.application.logs import LogBuffer
+ from devflow.domain.remote import (
++    Acknowledgement,
+     ConnectionState,
+     ContainerAction,
+     OperationStatus,
+     RemoteTarget,
+     Snapshot,
+     SSHSettings,
++    UnresolvedOperation,
+ )
+ from devflow.integrations.remote_contracts import (
+     ContainerProvider,
+@@ -27,9 +29,18 @@ RECONNECT_DELAYS = (0.25, 0.75, 1.5)
+ 
+ 
+ class RemoteAudit(Protocol):
+-    async def recover(self) -> None: ...
++    async def recover(self) -> list[UnresolvedOperation]: ...
+ 
+-    async def record(self, values: tuple[str | None, ...]) -> None: ...
++    async def record(
++        self,
++        values: tuple[str | None, ...],
++        *,
++        route: str | None = None,
++        daemon_id: str | None = None,
++        host_key: str | None = None,
++    ) -> None: ...
++
++    async def acknowledge(self, receipt: Acknowledgement) -> None: ...
+ 
+ 
+ @dataclass(frozen=True)
+@@ -38,6 +49,7 @@ class Mutation:
+     identity: str
+     action: ContainerAction
+     service: str | None
++    daemon_id: str | None
+ 
+ 
+ @dataclass
+@@ -58,6 +70,22 @@ class Operation:
+         if self.command:
+             self.command.cancel()
+ 
++    def unresolved(self) -> UnresolvedOperation:
++        target = self.mutation.target
++        assert target.compose is not None
++        return UnresolvedOperation(
++            self.id,
++            target.project_id,
++            target.environment_id,
++            target.endpoint,
++            target.compose.project_name,
++            self.mutation.service,
++            self.mutation.action.value,
++            self.finished,
++            target.compose_route,
++            self.mutation.daemon_id,
++        )
++
+     def audit_row(self) -> tuple[str | None, ...]:
+         item = self.mutation
+         target = item.target
+@@ -100,19 +128,35 @@ class RemoteService:
+         self.transport = transport
+         self._containers = containers
+         self._logs = logs
+-        self.audit = audit
++        self._audit = audit
++        self.audit_error = "Remote operation history has not been recovered."
++        self._initialized = False
+         self.snapshots: dict[RemoteTarget, Snapshot] = {}
++        self._observation_started: dict[RemoteTarget, datetime] = {}
+         self._stale: set[RemoteTarget] = set()
+         self._connections: dict[RemoteTarget, RemoteConnection] = {}
+         self._targets: set[RemoteTarget] = set()
+         self._confirmations: dict[str, tuple[Mutation, float]] = {}
+-        self._active: dict[tuple[str, str], Operation] = {}
+-        self._unknown: dict[tuple[str, str], Operation] = {}
++        self._active: dict[str, Operation] = {}
++        self._unknown: dict[str, UnresolvedOperation] = {}
++        self._acknowledging: set[str] = set()
+         self._operations: set[asyncio.Task[None]] = set()
+         self._subscriptions: set[asyncio.Task[None]] = set()
+         self.latest_operation: Operation | None = None
+         self._closing = False
+ 
++    async def initialize(self) -> None:
++        if self._initialized:
++            return
++        self._initialized = True
++        try:
++            records = await self._audit.recover()
++        except RemoteError as error:
++            self.audit_error = str(error)
++            return
++        self._unknown = {record.id: record for record in records}
++        self.audit_error = ""
++
+     def configure(self, targets: set[RemoteTarget]) -> tuple[SSHSettings, ...]:
+         removed = self._targets - targets
+         self._targets = targets
+@@ -126,6 +170,7 @@ class RemoteService:
+         }
+         for target in removed:
+             self.snapshots.pop(target, None)
++            self._observation_started.pop(target, None)
+             self._connections.pop(target, None)
+             self._stale.discard(target)
+         retained = {target.ssh for target in targets | active_targets}
+@@ -174,14 +219,20 @@ class RemoteService:
+     async def _observe(
+         self, target: RemoteTarget, connection: RemoteConnection
+     ) -> None:
++        started = datetime.now(UTC)
+         try:
+             snapshot = await self._containers.status(target, connection)
+         except RemoteError:
+             if target in self._targets:
+                 self._stale.add(target)
+             raise
+-        if target in self._targets and self._connections.get(target) is connection:
++        if (
++            target in self._targets
++            and self._connections.get(target) is connection
++            and started >= self._observation_started.get(target, started)
++        ):
+             self.snapshots[target] = snapshot
++            self._observation_started[target] = started
+             self._stale.discard(target)
+ 
+     async def restore_monitoring(self, target: RemoteTarget) -> None:
+@@ -195,71 +246,103 @@ class RemoteService:
+                 if not error.transient or index == len(RECONNECT_DELAYS) - 1:
+                     raise
+ 
+-    def _project_key(self, mutation: Mutation) -> tuple[str, str]:
+-        compose = mutation.target.compose
+-        if compose is None:
+-            raise RemoteError("Compose is not configured for this environment.")
+-        return mutation.identity, compose.project_name
+-
+     @property
+     def active(self) -> bool:
+         return bool(self._active)
+ 
+     def is_busy(self, target: RemoteTarget) -> bool:
+-        connection = self._connections.get(target)
+-        return bool(
+-            target.compose
+-            and connection
+-            and (connection.identity, target.compose.project_name) in self._active
++        return any(
++            operation.unresolved().conflicts_with(target)
++            for operation in self._active.values()
+         )
+ 
+-    def unresolved(self, target: RemoteTarget) -> Operation | None:
+-        connection = self._connections.get(target)
+-        if target.compose:
+-            if connection and (
+-                item := self._unknown.get(
+-                    (connection.identity, target.compose.project_name)
+-                )
+-            ):
+-                return item
+-            for item in self._unknown.values():
+-                previous = item.mutation.target
+-                if (
+-                    previous.compose
+-                    and previous.compose.project_name == target.compose.project_name
+-                    and (previous.ssh.hostname, previous.ssh.port)
+-                    == (target.ssh.hostname, target.ssh.port)
+-                ):
+-                    return item
+-        return None
++    def unresolved(self, target: RemoteTarget) -> UnresolvedOperation | None:
++        matches = [
++            item for item in self._unknown.values() if item.conflicts_with(target)
++        ]
++        return next(
++            (item for item in matches if item.matches_route(target)),
++            matches[0] if matches else None,
++        )
+ 
+-    def acknowledge(self, target: RemoteTarget) -> None:
++    def prepare_acknowledgement(self, target: RemoteTarget) -> Acknowledgement:
++        self._require_target(target)
++        if self.audit_error:
++            raise RemoteError(self.audit_error)
+         pending = self.unresolved(target)
++        if pending is None:
++            raise RemoteError("No unresolved operation was found for this target.")
++        if pending.id in self._acknowledging:
++            raise RemoteError("Acknowledgement is already being saved.")
++        if pending.route is None or pending.daemon_id is None:
++            raise RemoteError(
++                "The audit could not verify the original Docker target. The mutation guard remains active."
++            )
++        if not pending.matches_route(target):
++            raise RemoteError(
++                f"Open the original target {pending.endpoint} · {pending.compose_project} to review this outcome."
++            )
++
+         snapshot = self.snapshots.get(target)
++        connection = self._connections.get(target)
+         if (
+-            not pending
+-            or not snapshot
+-            or not pending.finished
+-            or snapshot.observed_at < pending.finished
++            snapshot is None
++            or pending.finished_at is None
++            or connection is None
++            or snapshot.observed_at < pending.finished_at
+             or self.freshness(target) != "Current"
++            or self._observation_started.get(target, snapshot.observed_at)
++            < pending.finished_at
++        ):
++            raise RemoteError(
++                "Refresh the original target after the unknown operation before acknowledging it."
++            )
++        if snapshot.daemon_id != pending.daemon_id:
++            raise RemoteError(
++                "Could not verify the original Docker daemon from this observation. The mutation guard remains active."
++            )
++        if self.is_busy(target) or any(
++            row.state in {"restarting", "removing"} or row.health == "starting"
++            for row in snapshot.instances
++            if pending.service is None or row.service == pending.service
+         ):
+             raise RemoteError(
+-                "Refresh the observed state after the unknown operation before acknowledging it."
++                "There is evidence of ongoing work on this target. Wait and refresh before acknowledging."
++            )
++        return Acknowledgement(
++            pending.id,
++            target,
++            pending.daemon_id,
++            connection.identity,
++            snapshot.observed_at,
++        )
++
++    async def acknowledge(self, receipt: Acknowledgement) -> None:
++        if self.prepare_acknowledgement(receipt.target) != receipt:
++            raise RemoteError(
++                "The observation or unresolved operation changed. Review it again before acknowledging."
+             )
+-        self._unknown.pop(self._project_key(pending.mutation))
++        self._acknowledging.add(receipt.operation_id)
++        try:
++            await self._audit.acknowledge(receipt)
++        finally:
++            self._acknowledging.discard(receipt.operation_id)
++        self._unknown.pop(receipt.operation_id, None)
+ 
+     def prepare(
+         self, target: RemoteTarget, action: ContainerAction, service: str | None
+     ) -> Mutation:
+         self._require_target(target)
++        if self.audit_error:
++            raise RemoteError(self.audit_error)
++        if target.compose is None:
++            raise RemoteError("Compose is not configured for this environment.")
+         connection = self._connections.get(target)
+         if connection is None or self.state(target) is not ConnectionState.CONNECTED:
+             raise RemoteError(
+                 "Connect to SSH and refresh status before running an action."
+             )
+-        mutation = Mutation(target, connection.identity, action, service)
+-        key = self._project_key(mutation)
+-        if key in self._active:
++        if self.is_busy(target):
+             raise RemoteError(
+                 "A remote operation is already active for this Compose project."
+             )
+@@ -281,7 +364,13 @@ class RemoteService:
+             service is not None or not target.compose.allow_volume_removal
+         ):
+             raise RemoteError("Volume removal is disabled for this target.")
+-        return mutation
++        return Mutation(
++            target,
++            connection.identity,
++            action,
++            service,
++            self.snapshots[target].daemon_id,
++        )
+ 
+     def confirm_removal(self, mutation: Mutation) -> str:
+         self._check_mutation(mutation)
+@@ -311,8 +400,7 @@ class RemoteService:
+                 )
+         connection = self._connections[mutation.target]
+         operation = Operation(mutation)
+-        key = self._project_key(mutation)
+-        self._active[key] = operation
++        self._active[operation.id] = operation
+         self.latest_operation = operation
+         task = asyncio.create_task(self._run(operation, connection))
+         self._operations.add(task)
+@@ -322,25 +410,39 @@ class RemoteService:
+     async def _run(self, operation: Operation, connection: RemoteConnection) -> None:
+         mutation = operation.mutation
+         target = mutation.target
+-        key = self._project_key(mutation)
+         recorded = False
+         try:
+-            await self.audit.record(operation.audit_row())
++            try:
++                await self._audit.record(
++                    operation.audit_row(),
++                    route=target.compose_route,
++                    daemon_id=mutation.daemon_id,
++                    host_key=mutation.identity,
++                )
++            except RemoteError as error:
++                self.audit_error = (
++                    f"{error} Restart DevFlow to recover remote operation history."
++                )
++                raise
+             recorded = True
+-            if operation.cancelling:
++            if operation.cancelling or self.audit_error:
+                 operation.status = OperationStatus.CANCELLED
++                if self.audit_error:
++                    operation.diagnostic = self.audit_error
+             else:
+-                self._stale.add(target)
++                pending = operation.unresolved()
+                 self._stale.update(
+                     alias
+-                    for alias, session in self._connections.items()
+-                    if session.identity == mutation.identity
+-                    and alias.compose
+-                    and alias.compose.project_name == key[1]
++                    for alias in self._connections
++                    if pending.conflicts_with(alias)
+                 )
+                 operation.command = asyncio.create_task(
+                     self._containers.mutate(
+-                        target, connection, mutation.action, mutation.service
++                        target,
++                        connection,
++                        mutation.action,
++                        mutation.service,
++                        expected_daemon=mutation.daemon_id,
+                     )
+                 )
+                 await operation.command
+@@ -370,12 +472,15 @@ class RemoteService:
+             operation.command = None
+             operation.finished = datetime.now(UTC)
+             if operation.status is OperationStatus.UNKNOWN:
+-                self._unknown[key] = operation
++                self._unknown[operation.id] = operation.unresolved()
+             if recorded:
+                 try:
+-                    await self.audit.record(operation.audit_row())
++                    await self._audit.record(operation.audit_row())
+                 except RemoteError as error:
+-                    operation.diagnostic += f" {error}"
++                    self.audit_error = (
++                        f"{error} Restart DevFlow to recover remote operation history."
++                    )
++                    operation.diagnostic += f" {self.audit_error}"
+             try:
+                 if (
+                     not self._closing
+@@ -386,7 +491,7 @@ class RemoteService:
+             except RemoteError as error:
+                 operation.diagnostic += f" Status refresh failed. {error}"
+             finally:
+-                self._active.pop(key, None)
++                self._active.pop(operation.id, None)
+                 if (
+                     target not in self._targets
+                     and not any(item.ssh == target.ssh for item in self._targets)
+diff --git a/src/devflow/domain/remote.py b/src/devflow/domain/remote.py
+index 797134e..37eaf66 100644
+--- a/src/devflow/domain/remote.py
++++ b/src/devflow/domain/remote.py
+@@ -1,3 +1,4 @@
++import json
+ from dataclasses import dataclass
+ from datetime import datetime
+ from enum import StrEnum
+@@ -162,6 +163,21 @@ class RemoteTarget:
+         project = f" · {self.compose.project_name}" if self.compose else ""
+         return f"{self.label} · {self.endpoint}{project}"
+ 
++    @property
++    def compose_route(self) -> str | None:
++        if self.compose is None:
++            return None
++        directory = PurePosixPath(self.compose.directory)
++        return json.dumps(
++            (
++                self.compose.executable,
++                self.compose.binary,
++                str(directory),
++                [str(directory / file) for file in self.compose.files],
++            ),
++            separators=(",", ":"),
++        )
++
+ 
+ class ConnectionState(StrEnum):
+     DISCONNECTED = "Disconnected"
+@@ -189,6 +205,54 @@ class Snapshot:
+     services: tuple[str, ...]
+     instances: tuple[Instance, ...]
+     observed_at: datetime
++    daemon_id: str | None = None
++
++
++@dataclass(frozen=True)
++class UnresolvedOperation:
++    id: str
++    project_id: str
++    environment_id: str
++    endpoint: str
++    compose_project: str
++    service: str | None
++    action: str
++    finished_at: datetime | None
++    route: str | None
++    daemon_id: str | None
++
++    def conflicts_with(self, target: RemoteTarget) -> bool:
++        return bool(
++            target.compose
++            and (
++                target.compose.project_name == self.compose_project
++                or (target.project_id, target.environment_id)
++                == (self.project_id, self.environment_id)
++                or (
++                    self.route is not None
++                    and target.endpoint == self.endpoint
++                    and target.compose_route == self.route
++                )
++            )
++        )
++
++    def matches_route(self, target: RemoteTarget) -> bool:
++        return bool(
++            target.compose
++            and self.route is not None
++            and target.compose.project_name == self.compose_project
++            and target.endpoint == self.endpoint
++            and target.compose_route == self.route
++        )
++
++
++@dataclass(frozen=True)
++class Acknowledgement:
++    operation_id: str
++    target: RemoteTarget
++    daemon_id: str
++    host_key: str
++    observed_at: datetime
+ 
+ 
+ class OperationStatus(StrEnum):
+diff --git a/src/devflow/integrations/compose.py b/src/devflow/integrations/compose.py
+index 7ccdad1..ce9d4ab 100644
+--- a/src/devflow/integrations/compose.py
++++ b/src/devflow/integrations/compose.py
+@@ -16,6 +16,8 @@ from devflow.integrations.remote_contracts import RemoteConnection, RemoteError
+ 
+ SERVICE_NAME = re.compile(r"[A-Za-z0-9][A-Za-z0-9_.-]{0,127}\Z")
+ CONTAINER_ID = re.compile(r"[0-9a-f]{12,64}\Z")
++DAEMON_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9:_-]{0,127}\Z")
++DAEMON_MISMATCH_EXIT = 75
+ LOG_PREFIX = re.compile(r"^(?P<source>[A-Za-z0-9_.-]+)\s+\| ?(?P<body>.*)$")
+ TIMESTAMP = re.compile(
+     r"^(\d{4}-\d\d-\d\dT\d\d:\d\d:\d\d(?:\.\d+)?(?:Z|[+-]\d\d:\d\d))\s"
+@@ -29,7 +31,9 @@ def service_name(value: str) -> str:
+     return value
+ 
+ 
+-def compose_command(target: RemoteTarget, *args: str) -> str:
++def compose_command(
++    target: RemoteTarget, *args: str, expected_daemon: str | None = None
++) -> str:
+     settings = target.compose
+     if settings is None:
+         raise RemoteError("Compose is not configured for this environment.")
+@@ -41,7 +45,18 @@ def compose_command(target: RemoteTarget, *args: str) -> str:
+     argv.extend(("--project-name", settings.project_name))
+     for file in settings.files:
+         argv.extend(("--file", str(directory / file)))
+-    return f"cd {shlex.quote(str(directory))} && {shlex.join(argv + list(args))}"
++    command = shlex.join(argv + list(args))
++    if expected_daemon is not None:
++        if settings.executable != "docker compose" or not DAEMON_ID.fullmatch(
++            expected_daemon
++        ):
++            raise RemoteError("Cannot verify the intended Docker daemon.")
++        probe = shlex.join([argv[0], "info", "--format", "{{.ID}}"])
++        command = (
++            f'( daemon_id=$({probe}) && [ "$daemon_id" = {shlex.quote(expected_daemon)} ] '
++            f"|| exit {DAEMON_MISMATCH_EXIT}; exec {command} )"
++        )
++    return f"cd {shlex.quote(str(directory))} && {command}"
+ 
+ 
+ def parse_instances(raw: bytes) -> tuple[Instance, ...]:
+@@ -83,6 +98,23 @@ def parse_log(source: str, line: str) -> LogRecord:
+ 
+ 
+ class DockerCompose:
++    async def _daemon_id(
++        self, target: RemoteTarget, connection: RemoteConnection
++    ) -> str | None:
++        settings = target.compose
++        if settings is None or settings.executable != "docker compose":
++            # A separate Docker CLI may resolve a different daemon than standalone Compose.
++            return None
++        probe = shlex.join([settings.binary or "docker", "info", "--format", "{{.ID}}"])
++        try:
++            output = await connection.capture(
++                f"cd {shlex.quote(settings.directory)} && {probe}"
++            )
++            identifier = output.decode("ascii").strip()
++        except (RemoteError, UnicodeError):
++            return None
++        return identifier if DAEMON_ID.fullmatch(identifier) else None
++
+     async def status(
+         self, target: RemoteTarget, connection: RemoteConnection
+     ) -> Snapshot:
+@@ -99,11 +131,18 @@ class DockerCompose:
+             )
+         except UnicodeError:
+             raise RemoteError("Compose returned invalid service output.") from None
++        daemon_id = await self._daemon_id(target, connection)
+         try:
+             raw = await connection.capture(
+-                compose_command(target, "ps", "--all", "--format", "json")
++                compose_command(
++                    target, "ps", "--all", "--format", "json", expected_daemon=daemon_id
++                )
+             )
+         except RemoteError as error:
++            if daemon_id is not None and error.exit_code == DAEMON_MISMATCH_EXIT:
++                raise RemoteError(
++                    "Docker daemon changed during the status refresh. Refresh again."
++                ) from None
+             if error.exit_code is None:
+                 raise
+             if target.compose is None or target.compose.executable != "docker-compose":
+@@ -112,7 +151,7 @@ class DockerCompose:
+         instances = tuple(
+             item for item in parse_instances(raw) if item.service in services
+         )
+-        return Snapshot(services, instances, datetime.now(UTC))
++        return Snapshot(services, instances, datetime.now(UTC), daemon_id)
+ 
+     async def _legacy_status(
+         self, target: RemoteTarget, connection: RemoteConnection
+@@ -155,6 +194,8 @@ class DockerCompose:
+         connection: RemoteConnection,
+         action: ContainerAction,
+         service: str | None,
++        *,
++        expected_daemon: str | None = None,
+     ) -> None:
+         match action:
+             case ContainerAction.START:
+@@ -175,7 +216,17 @@ class DockerCompose:
+                 args = ["down", "--volumes"]
+         if service is not None:
+             args.append(service_name(service))
+-        await connection.capture(compose_command(target, *args), mutation=True)
++        try:
++            await connection.capture(
++                compose_command(target, *args, expected_daemon=expected_daemon),
++                mutation=True,
++            )
++        except RemoteError as error:
++            if expected_daemon is not None and error.exit_code == DAEMON_MISMATCH_EXIT:
++                raise RemoteError(
++                    "Could not verify the Docker daemon for this action. Refresh status."
++                ) from None
++            raise
+ 
+     async def logs(
+         self,
+diff --git a/src/devflow/integrations/remote_contracts.py b/src/devflow/integrations/remote_contracts.py
+index bc82974..ff06686 100644
+--- a/src/devflow/integrations/remote_contracts.py
++++ b/src/devflow/integrations/remote_contracts.py
+@@ -64,6 +64,8 @@ class ContainerProvider(Protocol):
+         connection: RemoteConnection,
+         action: ContainerAction,
+         service: str | None,
++        *,
++        expected_daemon: str | None = None,
+     ) -> None: ...
+ 
+ 
+diff --git a/src/devflow/persistence/remote_audit.py b/src/devflow/persistence/remote_audit.py
+index 03280a7..7bdc80c 100644
+--- a/src/devflow/persistence/remote_audit.py
++++ b/src/devflow/persistence/remote_audit.py
+@@ -1,8 +1,11 @@
+ import asyncio
+ import sqlite3
++from collections.abc import Callable
++from contextlib import closing
+ from datetime import UTC, datetime
+ from pathlib import Path
+ 
++from devflow.domain.remote import Acknowledgement, UnresolvedOperation
+ from devflow.integrations.remote_contracts import RemoteError
+ 
+ SCHEMA = """
+@@ -17,7 +20,22 @@ CREATE TABLE IF NOT EXISTS remote_operations (
+     started_at TEXT NOT NULL,
+     completed_at TEXT,
+     status TEXT NOT NULL,
+-    diagnostic TEXT NOT NULL
++    diagnostic TEXT NOT NULL,
++    target_route TEXT,
++    daemon_id TEXT,
++    host_key TEXT
++)
++"""
++
++ACKNOWLEDGEMENTS = """
++CREATE TABLE IF NOT EXISTS remote_operation_acknowledgements (
++    operation_id TEXT PRIMARY KEY REFERENCES remote_operations(id),
++    acknowledged_at TEXT NOT NULL,
++    observed_at TEXT NOT NULL,
++    endpoint TEXT NOT NULL,
++    target_route TEXT NOT NULL,
++    daemon_id TEXT NOT NULL,
++    host_key TEXT NOT NULL
+ )
+ """
+ 
+@@ -26,31 +44,121 @@ class SQLiteRemoteAudit:
+     def __init__(self, path: Path) -> None:
+         self.path = path
+ 
+-    async def recover(self) -> None:
+-        await self._write(
+-            """UPDATE remote_operations SET status = 'Outcome unknown', completed_at = ?,
+-               diagnostic = 'DevFlow closed before confirming the remote outcome.'
+-               WHERE status = 'Running'""",
+-            (datetime.now(UTC).isoformat(),),
+-        )
+-
+-    async def record(self, values: tuple[str | None, ...]) -> None:
+-        await self._write(
+-            """INSERT INTO remote_operations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
+-               ON CONFLICT(id) DO UPDATE SET completed_at = excluded.completed_at,
+-               status = excluded.status, diagnostic = excluded.diagnostic""",
+-            values,
+-        )
+-
+-    async def _write(self, query: str, values: tuple[str | None, ...]) -> None:
+-        def execute() -> None:
+-            with sqlite3.connect(self.path, timeout=3) as db:
++    async def recover(self) -> list[UnresolvedOperation]:
++        def repair(db: sqlite3.Connection) -> list[UnresolvedOperation]:
++            db.execute(
++                """UPDATE remote_operations SET status = 'Outcome unknown', completed_at = ?,
++                   diagnostic = 'DevFlow closed before confirming the remote outcome.'
++                   WHERE status = 'Running'""",
++                (datetime.now(UTC).isoformat(),),
++            )
++            rows = db.execute(
++                """SELECT operation.* FROM remote_operations AS operation
++                   LEFT JOIN remote_operation_acknowledgements AS receipt
++                       ON receipt.operation_id = operation.id
++                   WHERE operation.status = 'Outcome unknown' AND receipt.operation_id IS NULL
++                   ORDER BY operation.started_at, operation.id"""
++            )
++            return [
++                UnresolvedOperation(
++                    row["id"],
++                    row["project_id"],
++                    row["environment_id"],
++                    row["endpoint"],
++                    row["compose_project"],
++                    row["service"],
++                    row["action"],
++                    datetime.fromisoformat(row["completed_at"])
++                    if row["completed_at"]
++                    else None,
++                    row["target_route"],
++                    row["daemon_id"],
++                )
++                for row in rows
++            ]
++
++        return await self._transaction(repair)
++
++    async def record(
++        self,
++        values: tuple[str | None, ...],
++        *,
++        route: str | None = None,
++        daemon_id: str | None = None,
++        host_key: str | None = None,
++    ) -> None:
++        def save(db: sqlite3.Connection) -> None:
++            result = db.execute(
++                """INSERT INTO remote_operations (
++                       id, project_id, environment_id, endpoint, compose_project, service,
++                       action, started_at, completed_at, status, diagnostic, target_route,
++                       daemon_id, host_key
++                   ) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)
++                   ON CONFLICT(id) DO UPDATE SET completed_at = excluded.completed_at,
++                   status = excluded.status, diagnostic = excluded.diagnostic
++                   WHERE remote_operations.status = 'Running'""",
++                (*values, route, daemon_id, host_key),
++            )
++            if result.rowcount != 1:
++                raise RemoteError("The remote audit record is already final.")
++
++        await self._transaction(save)
++
++    async def acknowledge(self, receipt: Acknowledgement) -> None:
++        def save(db: sqlite3.Connection) -> None:
++            target = receipt.target
++            compose = target.compose
++            if compose is None:
++                raise RemoteError("Compose is not configured for this acknowledgement.")
++            observed = receipt.observed_at.isoformat()
++            result = db.execute(
++                """INSERT INTO remote_operation_acknowledgements
++                       (operation_id, acknowledged_at, observed_at, endpoint, target_route, daemon_id, host_key)
++                   SELECT id, ?, ?, endpoint, target_route, daemon_id, ?
++                   FROM remote_operations
++                   WHERE id = ? AND status = 'Outcome unknown' AND completed_at <= ?
++                     AND endpoint = ? AND compose_project = ? AND target_route = ? AND daemon_id = ?""",
++                (
++                    datetime.now(UTC).isoformat(),
++                    observed,
++                    receipt.host_key,
++                    receipt.operation_id,
++                    observed,
++                    target.endpoint,
++                    compose.project_name,
++                    target.compose_route,
++                    receipt.daemon_id,
++                ),
++            )
++            if result.rowcount != 1:
++                raise RemoteError(
++                    "The audit no longer matches this observation. The mutation guard remains active."
++                )
++
++        await self._transaction(save)
++
++    async def _transaction[T](self, action: Callable[[sqlite3.Connection], T]) -> T:
++        def execute() -> T:
++            with closing(sqlite3.connect(self.path, timeout=3)) as db, db:
++                db.row_factory = sqlite3.Row
++                db.execute("PRAGMA foreign_keys = ON")
++                db.execute("BEGIN IMMEDIATE")
+                 db.execute(SCHEMA)
+-                db.execute(query, values)
++                columns = {
++                    row["name"]
++                    for row in db.execute("PRAGMA table_info(remote_operations)")
++                }
++                for name in ("target_route", "daemon_id", "host_key"):
++                    if name not in columns:
++                        db.execute(
++                            f"ALTER TABLE remote_operations ADD COLUMN {name} TEXT"
++                        )
++                db.execute(ACKNOWLEDGEMENTS)
++                return action(db)
+ 
+         try:
+-            await asyncio.to_thread(execute)
+-        except (OSError, sqlite3.Error):
++            return await asyncio.to_thread(execute)
++        except (OSError, sqlite3.Error, ValueError):
+             raise RemoteError(
+-                "Could not save remote operation history. Check the application data directory."
++                "Could not read or save remote operation history. Check the application data directory."
+             ) from None
+diff --git a/src/devflow/presentation/remote_controller.py b/src/devflow/presentation/remote_controller.py
+index 9db3f0f..e86f26d 100644
+--- a/src/devflow/presentation/remote_controller.py
++++ b/src/devflow/presentation/remote_controller.py
+@@ -8,7 +8,12 @@ from PySide6.QtCore import QObject, QTimer, Signal
+ 
+ from devflow.application.remote import LogSubscription, Mutation, RemoteService
+ from devflow.domain.configuration import Configuration, Environment, Project
+-from devflow.domain.remote import ConnectionState, ContainerAction, RemoteTarget
++from devflow.domain.remote import (
++    Acknowledgement,
++    ConnectionState,
++    ContainerAction,
++    RemoteTarget,
++)
+ from devflow.integrations.remote_contracts import RemoteError
+ 
+ 
+@@ -42,10 +47,7 @@ class RemoteController(QObject):
+         return task
+ 
+     async def initialize(self) -> None:
+-        try:
+-            await self.service.audit.recover()
+-        except RemoteError as error:
+-            self.message = str(error)
++        await self.service.initialize()
+ 
+     def select(
+         self,
+@@ -204,15 +206,34 @@ class RemoteController(QObject):
+             self.service.latest_operation.cancel()
+             self.changed.emit()
+ 
+-    def acknowledge(self) -> None:
++    def prepare_acknowledgement(self) -> Acknowledgement | None:
+         if self.target:
+             try:
+-                self.service.acknowledge(self.target)
+-                self.message = ""
++                return self.service.prepare_acknowledgement(self.target)
+             except RemoteError as error:
+                 self.message = str(error)
++                self.changed.emit()
++        return None
++
++    def acknowledge(self, receipt: Acknowledgement) -> None:
++        if self.closing or self.target != receipt.target:
++            return
++
++        async def save() -> None:
++            try:
++                await self.service.acknowledge(receipt)
++            except RemoteError as error:
++                if self.target == receipt.target:
++                    self.message = str(error)
++            else:
++                if self.target == receipt.target:
++                    self.message = (
++                        "Acknowledgement saved. The original outcome remains unknown."
++                    )
+             self.changed.emit()
+ 
++        self._spawn(save())
++
+     def select_log_service(self, service: str) -> None:
+         if service != self.log_service:
+             self.stop_logs(clear=True)
+diff --git a/src/devflow/presentation/remote_pages.py b/src/devflow/presentation/remote_pages.py
+index 4dec02b..f5ade92 100644
+--- a/src/devflow/presentation/remote_pages.py
++++ b/src/devflow/presentation/remote_pages.py
+@@ -82,6 +82,12 @@ class ContainersPage(QWidget):
+         self.table.setAccessibleName("Compose services and container instances")
+         self.table.itemSelectionChanged.connect(self.update_view)
+         grid.addWidget(self.table, 1)
++        self.scope = label(
++            "Select a container row to choose its Compose service.",
++            role="muted",
++            wrap=True,
++        )
++        grid.addWidget(self.scope)
+         service_actions = QHBoxLayout()
+         project_actions = QHBoxLayout()
+         self._service_buttons: list[QPushButton] = []
+@@ -140,6 +146,14 @@ class ContainersPage(QWidget):
+         mutation = self.remote.prepare(action, name)
+         if mutation is None:
+             return
++        if name is not None:
++            self._confirm(
++                f"{action.value} Compose service {name}?",
++                f"{mutation.target.description}\n\n"
++                f"This action applies to the {name} service and its replicas.",
++                lambda: self.remote.start(mutation),
++            )
++            return
+         if action is not ContainerAction.REMOVE_VOLUMES:
+             self.remote.start(mutation)
+             return
+@@ -151,15 +165,15 @@ class ContainersPage(QWidget):
+         )
+ 
+     def _acknowledge(self) -> None:
+-        target = self.remote.target
+-        if target is not None:
++        receipt = self.remote.prepare_acknowledgement()
++        if receipt is not None:
+             self._confirm(
+                 "Acknowledge unknown outcome?",
+-                f"{target.description}\n\nVerify any previous command has ended before allowing another mutation. "
++                f"{receipt.target.description}\nOperation {receipt.operation_id}\n\n"
++                "A fresh observation cannot establish whether the original command completed or is still running. "
++                "Independently verify that the command has ended before acknowledging. "
+                 "The operation history will retain the unknown outcome.",
+-                lambda: (
+-                    self.remote.acknowledge() if self.remote.target == target else None
+-                ),
++                lambda: self.remote.acknowledge(receipt),
+             )
+ 
+     def _confirm(self, title: str, text: str, action) -> None:
+@@ -211,12 +225,13 @@ class ContainersPage(QWidget):
+             seen = snapshot.observed_at.astimezone().strftime("%H:%M:%S")
+             self.summary.setText(
+                 f"SSH {state.value.lower()} · {freshness} · Last refreshed {seen} · "
+-                f"{len(running)} running · {len(stopped)} stopped{health}"
++                f"Service counts: {len(running)} running · {len(stopped)} with no running replicas{health}"
+             )
+         else:
+             self.summary.setText(f"SSH {state.value.lower()} · Status unavailable")
+-        self.message.setText(remote.message)
+-        self.message.setVisible(bool(remote.message))
++        message = remote.service.audit_error or remote.message
++        self.message.setText(message)
++        self.message.setVisible(bool(message))
+         self.connect_button.setEnabled(
+             bool(target and not remote.reading and not remote.closing)
+         )
+@@ -234,8 +249,12 @@ class ContainersPage(QWidget):
+         )
+         self.browser_button.setEnabled(bool(remote.management_url))
+         if (target, snapshot) != self._rendered:
++            selected = (
++                self._selected_service()
++                if self._rendered and self._rendered[0] == target
++                else None
++            )
+             self._rendered = target, snapshot
+-            selected = self._selected_service()
+             self.table.setSortingEnabled(False)
+             rows = []
+             if snapshot:
+@@ -251,6 +270,7 @@ class ContainersPage(QWidget):
+                     if not instances:
+                         rows.append((name, "—", "No containers"))
+             with QSignalBlocker(self.table):
++                self.table.clearSelection()
+                 self.table.setRowCount(len(rows))
+                 for row, values in enumerate(rows):
+                     for column, value in enumerate(values):
+@@ -260,11 +280,18 @@ class ContainersPage(QWidget):
+                         self.table.selectRow(row)
+                         break
+         unresolved = remote.service.unresolved(target) if target else None
++        selected = self._selected_service()
++        self.scope.setText(
++            f"Service actions affect {selected} and its replicas · {target.description}"
++            if selected and target
++            else "Select a container row to choose its Compose service."
++        )
+         enabled = bool(
+             target
+             and snapshot
+             and freshness == "Current"
+             and not unresolved
++            and not remote.service.audit_error
+             and not remote.service.active
+             and not remote.closing
+             and not remote.reading
+@@ -272,12 +299,12 @@ class ContainersPage(QWidget):
+         for button in self._project_buttons:
+             button.setEnabled(enabled)
+         for button in self._service_buttons:
+-            button.setEnabled(enabled and bool(self._selected_service()))
++            button.setEnabled(enabled and bool(selected))
+         volume = bool(target and target.compose and target.compose.allow_volume_removal)
+         self.remove.setVisible(volume)
+         self.remove.setEnabled(enabled and volume)
+         self.ack.setVisible(bool(unresolved))
+-        self.ack.setEnabled(freshness == "Current")
++        self.ack.setEnabled(freshness == "Current" and not remote.service.audit_error)
+ 
+ 
+ class LogHighlighter(QSyntaxHighlighter):
+diff --git a/tests/test_remote_operations.py b/tests/test_remote_operations.py
+index 85b8fd6..635a65e 100644
+--- a/tests/test_remote_operations.py
++++ b/tests/test_remote_operations.py
+@@ -1,14 +1,19 @@
+ import asyncio
+ import shlex
+-from datetime import UTC, datetime
++import sqlite3
++from dataclasses import replace
++from datetime import UTC, datetime, timedelta
++from pathlib import Path
+ 
+ import pytest
+ 
+ from devflow.application.remote import RemoteService
+ from devflow.domain.remote import (
++    Acknowledgement,
+     ComposeSettings,
+     ConnectionState,
+     ContainerAction,
++    Instance,
+     LogSettings,
+     OperationStatus,
+     RemoteTarget,
+@@ -17,6 +22,7 @@ from devflow.domain.remote import (
+ )
+ from devflow.integrations.compose import DockerCompose, compose_command, parse_instances
+ from devflow.integrations.remote_contracts import RemoteError
++from devflow.persistence.remote_audit import SQLiteRemoteAudit
+ 
+ 
+ def target(
+@@ -155,9 +161,11 @@ class Provider:
+         self.mutations: list[tuple[RemoteTarget, ContainerAction, str | None]] = []
+ 
+     async def status(self, target, connection) -> Snapshot:
+-        return Snapshot(("api",), (), datetime.now(UTC))
++        return Snapshot(("api",), (), datetime.now(UTC), "fixture-daemon")
+ 
+-    async def mutate(self, target, connection, action, service) -> None:
++    async def mutate(
++        self, target, connection, action, service, *, expected_daemon=None
++    ) -> None:
+         self.mutations.append((target, action, service))
+         self.started.set()
+         try:
+@@ -177,9 +185,15 @@ class Audit:
+     def __init__(self) -> None:
+         self.rows: list[tuple] = []
+ 
+-    async def record(self, values: tuple) -> None:
++    async def recover(self) -> list:
++        return []
++
++    async def record(self, values: tuple, **identity) -> None:
+         self.rows.append(values)
+ 
++    async def acknowledge(self, receipt) -> None:
++        pass
++
+ 
+ async def finish(service: RemoteService) -> None:
+     async with asyncio.timeout(2):
+@@ -197,6 +211,7 @@ def test_conflicts_unknown_reconnect_and_captured_operation_target(
+         provider = Provider()
+         audit = Audit()
+         service = RemoteService(transport, provider, provider, audit)
++        await service.initialize()
+         first, other = target(), target(env="other")
+         service.configure({first, other})
+         await service.refresh(first)
+@@ -222,7 +237,7 @@ def test_conflicts_unknown_reconnect_and_captured_operation_target(
+         assert operation.status is OperationStatus.UNKNOWN
+         with pytest.raises(RemoteError, match="acknowledge"):
+             service.prepare(first, ContainerAction.STOP, "api")
+-        service.acknowledge(first)
++        await service.acknowledge(service.prepare_acknowledgement(first))
+         assert operation.status is OperationStatus.UNKNOWN
+         await service.shutdown()
+ 
+@@ -233,6 +248,7 @@ def test_confirmation_is_target_bound_single_use_and_audited() -> None:
+     async def check() -> None:
+         transport, audit, provider = Transport(), Audit(), Provider()
+         service = RemoteService(transport, provider, provider, audit)
++        await service.initialize()
+         first, other = target(removal=True), target(env="other", removal=True)
+         service.configure({first, other})
+         await service.refresh(first)
+@@ -267,6 +283,7 @@ def test_shutdown_waits_for_active_operation_and_log_subscription() -> None:
+     async def check() -> None:
+         transport, provider, audit = Transport(), Provider(), Audit()
+         service = RemoteService(transport, provider, provider, audit)
++        await service.initialize()
+         item = target()
+         service.configure({item})
+         await service.refresh(item)
+@@ -314,6 +331,7 @@ def test_reconnection_attempts_are_bounded(monkeypatch: pytest.MonkeyPatch) -> N
+         transport = Transport()
+         provider = Provider()
+         service = RemoteService(transport, provider, provider, Audit())
++        await service.initialize()
+         item = target()
+         service.configure({item})
+         transport.failures = 15
+@@ -323,3 +341,303 @@ def test_reconnection_attempts_are_bounded(monkeypatch: pytest.MonkeyPatch) -> N
+         await service.shutdown()
+ 
+     asyncio.run(check())
++
++
++class FaultingAudit(SQLiteRemoteAudit):
++    def __init__(self, path: Path, failure: str) -> None:
++        super().__init__(path)
++        self.failure = failure
++
++    async def recover(self):
++        if self.failure == "recovery":
++            raise RemoteError("Fixture audit recovery failure.")
++        return await super().recover()
++
++    async def record(
++        self, values: tuple[str | None, ...], **identity: str | None
++    ) -> None:
++        stage = "initial" if values[-2] == "Running" else "final"
++        if self.failure == stage:
++            raise RemoteError(f"Fixture {stage} audit write failure.")
++        await super().record(values, **identity)
++
++    async def acknowledge(self, receipt: Acknowledgement) -> None:
++        if self.failure == "acknowledgement":
++            raise RemoteError("Fixture acknowledgement persistence failure.")
++        await super().acknowledge(receipt)
++
++
++async def open_audited_service(
++    audit: SQLiteRemoteAudit,
++    *targets: RemoteTarget,
++) -> tuple[RemoteService, Provider]:
++    provider = Provider()
++    service = RemoteService(Transport(), provider, provider, audit)
++    await service.initialize()
++    service.configure(set(targets))
++    for item in targets:
++        await service.refresh(item)
++    return service, provider
++
++
++async def leave_unknown(service: RemoteService, provider: Provider, item: RemoteTarget):
++    operation = service.start(service.prepare(item, ContainerAction.RESTART, "api"))
++    await asyncio.wait_for(provider.started.wait(), 2)
++    operation.cancel()
++    await finish(service)
++    assert operation.status is OperationStatus.UNKNOWN
++    return operation
++
++
++def test_recovery_failure_blocks_mutations_but_allows_read_only_refresh(
++    tmp_path: Path,
++) -> None:
++    async def check() -> None:
++        item = target()
++        service, provider = await open_audited_service(
++            FaultingAudit(tmp_path / "audit.db", "recovery"), item
++        )
++        assert service.freshness(item) == "Current"
++        with pytest.raises(RemoteError, match="audit recovery failure"):
++            service.prepare(item, ContainerAction.STOP, "api")
++        assert not provider.mutations
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++@pytest.mark.parametrize("stage", ["initial", "final"])
++def test_audit_write_failures_fail_closed_and_final_failure_recovers(
++    tmp_path: Path,
++    stage: str,
++) -> None:
++    async def check() -> None:
++        path = tmp_path / "audit.db"
++        item = target()
++        service, provider = await open_audited_service(FaultingAudit(path, stage), item)
++        operation = service.start(service.prepare(item, ContainerAction.STOP, "api"))
++        if stage == "final":
++            await asyncio.wait_for(provider.started.wait(), 2)
++            with sqlite3.connect(path) as db:
++                row = db.execute(
++                    "SELECT status, endpoint, daemon_id FROM remote_operations WHERE id = ?",
++                    (operation.id,),
++                ).fetchone()
++            assert row == ("Running", item.endpoint, "fixture-daemon")
++        provider.finish.set()
++        await finish(service)
++        assert bool(provider.mutations) == (stage == "final")
++        assert f"{stage} audit write failure" in operation.diagnostic
++        with pytest.raises(RemoteError, match="Restart DevFlow"):
++            service.prepare(item, ContainerAction.RESTART, "api")
++        await service.shutdown()
++
++        restarted, _ = await open_audited_service(SQLiteRemoteAudit(path), item)
++        pending = restarted.unresolved(item)
++        if stage == "final":
++            assert pending and pending.id == operation.id
++            with pytest.raises(RemoteError, match="unknown outcome"):
++                restarted.prepare(item, ContainerAction.STOP, "api")
++        else:
++            assert pending is None
++            restarted.prepare(item, ContainerAction.STOP, "api")
++        await restarted.shutdown()
++
++    asyncio.run(check())
++
++
++def test_acknowledgement_failure_and_restart_after_success(tmp_path: Path) -> None:
++    async def check() -> None:
++        path = tmp_path / "audit.db"
++        item = target()
++        broken = FaultingAudit(path, "acknowledgement")
++        service, provider = await open_audited_service(broken, item)
++        operation = await leave_unknown(service, provider, item)
++        receipt = service.prepare_acknowledgement(item)
++        with pytest.raises(RemoteError, match="acknowledgement persistence failure"):
++            await service.acknowledge(receipt)
++        assert service.unresolved(item).id == operation.id
++        await service.shutdown()
++
++        recovered, _ = await open_audited_service(SQLiteRemoteAudit(path), item)
++        assert recovered.unresolved(item).id == operation.id
++        with sqlite3.connect(path) as db:
++            original = db.execute(
++                "SELECT * FROM remote_operations WHERE id = ?", (operation.id,)
++            ).fetchone()
++            assert db.execute(
++                "SELECT count(*) FROM remote_operation_acknowledgements"
++            ).fetchone() == (0,)
++        receipt = recovered.prepare_acknowledgement(item)
++        await recovered.acknowledge(receipt)
++        assert recovered.unresolved(item) is None
++        await recovered.shutdown()
++
++        restarted, _ = await open_audited_service(SQLiteRemoteAudit(path), item)
++        assert restarted.unresolved(item) is None
++        restarted.prepare(item, ContainerAction.STOP, "api")
++        with sqlite3.connect(path) as db:
++            assert (
++                db.execute(
++                    "SELECT * FROM remote_operations WHERE id = ?", (operation.id,)
++                ).fetchone()
++                == original
++            )
++            assert db.execute(
++                "SELECT operation_id, observed_at, daemon_id, endpoint FROM remote_operation_acknowledgements"
++            ).fetchone() == (
++                operation.id,
++                receipt.observed_at.isoformat(),
++                "fixture-daemon",
++                item.endpoint,
++            )
++        await restarted.shutdown()
++
++    asyncio.run(check())
++
++
++def test_old_audit_schema_migrates_without_losing_history_or_releasing_guard(
++    tmp_path: Path,
++) -> None:
++    async def check() -> None:
++        path = tmp_path / "old-audit.db"
++        item = target()
++        with sqlite3.connect(path) as db:
++            db.execute(
++                """CREATE TABLE remote_operations (
++                    id TEXT PRIMARY KEY, project_id TEXT NOT NULL, environment_id TEXT NOT NULL,
++                    endpoint TEXT NOT NULL, compose_project TEXT NOT NULL, service TEXT,
++                    action TEXT NOT NULL, started_at TEXT NOT NULL, completed_at TEXT,
++                    status TEXT NOT NULL, diagnostic TEXT NOT NULL
++                )"""
++            )
++            time = (datetime.now(UTC) - timedelta(minutes=5)).isoformat()
++            for id_, status in (
++                ("completed", "Completed"),
++                ("unknown", "Outcome unknown"),
++                ("interrupted", "Running"),
++            ):
++                db.execute(
++                    "INSERT INTO remote_operations VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)",
++                    (
++                        id_,
++                        item.project_id,
++                        item.environment_id,
++                        item.endpoint,
++                        item.compose.project_name,
++                        "api",
++                        "Restart",
++                        time,
++                        time if status != "Running" else None,
++                        status,
++                        "Original diagnostic",
++                    ),
++                )
++        service, _ = await open_audited_service(SQLiteRemoteAudit(path), item)
++        with sqlite3.connect(path) as db:
++            rows = {
++                row[0]: row[1:]
++                for row in db.execute(
++                    "SELECT id, status, diagnostic, target_route, daemon_id FROM remote_operations"
++                )
++            }
++        assert rows["completed"] == ("Completed", "Original diagnostic", None, None)
++        assert rows["unknown"] == ("Outcome unknown", "Original diagnostic", None, None)
++        assert rows["interrupted"][0] == "Outcome unknown"
++        assert rows["interrupted"][2:] == (None, None)
++        with pytest.raises(RemoteError, match="unknown outcome"):
++            service.prepare(item, ContainerAction.STOP, "api")
++        with pytest.raises(
++            RemoteError, match="could not verify the original Docker target"
++        ):
++            service.prepare_acknowledgement(item)
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++def test_acknowledgement_rejects_stale_incorrect_or_ongoing_observations(
++    tmp_path: Path,
++) -> None:
++    async def check() -> None:
++        item = target()
++        alias = replace(
++            target(env="alias"),
++            ssh=item.ssh.model_copy(update={"hostname": "alias.example.invalid"}),
++        )
++        service, provider = await open_audited_service(
++            SQLiteRemoteAudit(tmp_path / "audit.db"), item, alias
++        )
++        operation = await leave_unknown(service, provider, item)
++        with pytest.raises(RemoteError, match="Open the original target"):
++            service.prepare_acknowledgement(alias)
++        current = service.snapshots[item]
++        service.snapshots[item] = replace(
++            current, observed_at=operation.finished - timedelta(seconds=1)
++        )
++        with pytest.raises(RemoteError, match="Refresh the original target"):
++            service.prepare_acknowledgement(item)
++        service.snapshots[item] = replace(current, daemon_id="another-daemon")
++        with pytest.raises(RemoteError, match="verify the original Docker daemon"):
++            service.prepare_acknowledgement(item)
++        service.snapshots[item] = replace(
++            current, instances=(Instance("api", "api-1", "restarting"),)
++        )
++        with pytest.raises(RemoteError, match="evidence of ongoing work"):
++            service.prepare_acknowledgement(item)
++        service.snapshots[item] = current
++        receipt = service.prepare_acknowledgement(item)
++        await service.refresh(item)
++        with pytest.raises(
++            RemoteError, match="observation or unresolved operation changed"
++        ):
++            await service.acknowledge(receipt)
++        assert service.unresolved(item).id == operation.id
++        await service.shutdown()
++
++    asyncio.run(check())
++
++
++def test_config_edits_cannot_bypass_unknown_guard_and_host_key_rotation_can_be_reviewed(
++    tmp_path: Path,
++) -> None:
++    async def check() -> None:
++        item = target()
++        path = tmp_path / "audit.db"
++        service, provider = await open_audited_service(SQLiteRemoteAudit(path), item)
++        operation = await leave_unknown(service, provider, item)
++        await service.shutdown()
++        redirected = replace(
++            item,
++            compose=item.compose.model_copy(
++                update={"project_name": "renamed", "directory": "/new-directory"}
++            ),
++        )
++        alias = replace(
++            target(env="alias"),
++            ssh=item.ssh.model_copy(update={"hostname": "unrelated.example.invalid"}),
++        )
++        recovered, _ = await open_audited_service(
++            SQLiteRemoteAudit(path), redirected, alias
++        )
++        for replacement in (redirected, alias):
++            with pytest.raises(RemoteError, match="unknown outcome"):
++                recovered.prepare(replacement, ContainerAction.STOP, "api")
++            with pytest.raises(RemoteError, match="Open the original target"):
++                recovered.prepare_acknowledgement(replacement)
++        recovered.configure({item})
++        recovered.transport.connection.identity = "rotated-and-verified-fixture-key"
++        await recovered.refresh(item)
++        receipt = recovered.prepare_acknowledgement(item)
++        assert (
++            receipt.operation_id == operation.id
++            and receipt.host_key == "rotated-and-verified-fixture-key"
++        )
++        await recovered.acknowledge(receipt)
++        with sqlite3.connect(path) as db:
++            assert db.execute("SELECT host_key FROM remote_operations").fetchone() == (
++                "fixture-host",
++            )
++        await recovered.shutdown()
++
++    asyncio.run(check())

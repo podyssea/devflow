@@ -40,9 +40,9 @@ Add SSH connection management, remote Compose actions, the configured container-
 Acceptance criteria
 
 - A trusted synthetic SSH target connects and can be disconnected. Unknown and changed host keys fail closed. Credential references resolve through Keychain when credentials are required, and test secrets stay out of app output and diagnostics.
-- The container view shows synthetic Compose status and can start, stop, and restart with the configured provider settings. A default restart preserves volumes. An explicitly configured destructive action waits for confirmation whether launched manually or from a workflow.
+- The container view shows timestamped, current or stale Compose status and separates configured services from replicas. Start, stop, and restart preserve volumes. The separate opt-in removal action requires target-bound application authorization. A disconnected mutation retains an unknown outcome after reconnection.
 - The browser opens the configured management URL. Logs stream without blocking the UI, cancellation releases the stream, and a synthetic multiline Python traceback is identified with its surrounding output.
-- Provider contract tests exercise success, failures, disconnects, and destructive-action gating against synthetic fixtures or disposable services.
+- Provider contract tests exercise success, failures, disconnects, and destructive-action gating against synthetic fixtures or disposable services. Verification reports distinguish loopback SSH, native Keychain, Cocoa, synthetic Compose responses, and any tests against a real Docker daemon.
 
 ## Phase 4 · Read-only MySQL inspection
 

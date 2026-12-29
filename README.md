@@ -62,6 +62,58 @@ Closing the main window hides it and keeps the menu bar available. An active syn
 5. Run **Failure demo** and **Timeout demo**. Verify that exit code 7, redacted output, and the timeout diagnostic still appear. Set `schema_version` to `99` temporarily and reload in **Settings** to verify the version error. Restore `1` and reload.
 6. Check the dashboard and history in both macOS appearances. Tab through the selectors and buttons to check focus and keyboard operation.
 
+## Run the synthetic remote demonstration
+
+```sh
+uv sync
+uv run python examples/remote_demo.py
+```
+
+The example launches DevFlow with a disposable loopback SSH server, ephemeral keys, a local management page, and an in-memory Compose fixture. The fixture runs no Docker or shell commands. Choose **Sample Studio / Remote sandbox**, then open **Containers → Connect & refresh**. The `api` service has two replicas and `worker` starts stopped. Choose **Restart project…** to review the target and mixed-state inventory. In **Logs**, select **All services** to see two interleaved replica tracebacks and redacted output, or select `api` to follow that service. **Open management** opens the loopback fixture in your default browser. Quit DevFlow from its menu to shut down the fixture and remove temporary data.
+
+## Configure an SSH environment
+
+SSH, Compose, logs, and the management link are optional additions to YAML schema version 1. Existing project and environment IDs and their local workflows work as before. Example environment fields:
+
+```yaml
+id: remote-demo
+name: Remote demo
+sync_workflow: sync-demo
+ssh:
+  hostname: demo.example.invalid
+  port: 2222
+  username: developer
+  known_hosts: ./known_hosts
+  auth: agent
+  connect_timeout: 10
+  command_timeout: 30
+compose:
+  executable: docker compose
+  directory: /srv/isolated-demo
+  files: [compose.yaml]
+  project_name: devflow-demo
+  allow_volume_removal: false
+logs:
+  tail: 100
+management_url: https://demo.example.invalid/containers
+```
+
+- **Host enrollment.** Obtain the host public key and its expected SHA-256 fingerprint through an independently trusted source. Check the public key with `ssh-keygen -lf host-public-key.pub -E sha256`. After the fingerprint matches, add the public key to the configured OpenSSH `known_hosts` file for the exact hostname, or `[hostname]:port` for a non-default port. DevFlow rejects unknown, changed, and revoked keys. Follow the same independent verification process for rotation. Local SSH file paths are relative to the YAML directory unless absolute.
+- **Authentication.** `auth: agent` uses keys from the local socket pointed to by `SSH_AUTH_SOCK`. For `auth: key_file`, set `key_file` to an existing private key path. For a passphrase-protected key, set `passphrase_ref` to an account name and use `uv run keyring set 'DevFlow SSH' YOUR_REFERENCE` to enter the passphrase interactively. DevFlow reads the macOS Keychain directly and keeps credentials and key contents out of configuration and history.
+- **Compose.** Choose `docker compose` or `docker-compose`. Optional `binary` sets an absolute executable path on the remote host. The remote `directory` must be absolute. Relative Compose file paths are resolved in that directory. DevFlow uses the target account's Docker daemon and requires permission to run Compose there. Validate the daemon, executable, project name, file permissions, and CLI capabilities in an isolated environment before adopting a real target.
+- **Status compatibility.** DevFlow reads `ps --help` and uses `ps --all --format json` when both options are supported. Standalone Compose installations that advertise only quiet status use `ps -q`. DevFlow validates the returned IDs and requests only the state, name, Compose service and project labels, and optional health of those containers. Configured services remain visible when they have no containers. If a listed container disappears, DevFlow repeats the listing and inspection once. Failed or incomplete observations keep the last successful status stale, or show status as unavailable if no observation has succeeded.
+- **Operations.** Start uses `up --detach --no-recreate --no-build`. Stop leaves containers in place. Service restart applies to the selected service and its replicas. **Restart project…** invokes Compose `restart` without a service name and can start existing stopped containers. Its confirmation lists the environment, SSH endpoint, Compose project, services and observed instances. DevFlow refreshes before dispatch and requires a new review if the target or inventory changes. Restart reuses existing containers and images and preserves volumes. Some Compose configuration changes require recreation. Command completion and status refresh are reported separately. A failed project restart can leave some containers changed and is treated as an unknown outcome once dispatched. Volume removal remains a separate opt-in action with an explicit data-loss confirmation.
+- **Freshness and cancellation.** The Containers page shows the timestamp of the last successful observation. A disconnect or old observation makes it stale. Read-only monitoring can reconnect with up to three backoff attempts per outage. A dispatched mutation is never automatically retried. Cancelling observation does not confirm the remote process stopped. After an unknown outcome, restart protection remains in effect. Refresh the original target and independently verify the previous command has ended before acknowledging it in Containers. Fresh status shows observed state and cannot establish whether the command completed or is still running. DevFlow blocks acknowledgement when it sees ongoing work or cannot verify the original target. The acknowledgement is stored separately and the audit entry retains its original outcome.
+- **Logs.** Follow **All services** or one named service in the selected environment. DevFlow checks that Compose advertises follow, timestamps, plain output and tail options. Tracebacks are assembled separately for each identifiable replica. Unidentified records stay visible and are excluded from traceback assembly. Changing scope or stopping the stream closes local observation and rejects delayed output. After SSH reconnects, start a new stream to resume logs. Clear local, search and copy operate on redacted in-memory records. Older records are discarded at the buffer limit. An oversized line can suppress its stream until it is restarted so partial secrets are not emitted.
+
+### Remote target conflicts and audit recovery
+
+DevFlow conservatively blocks matching Compose project names within the same application data directory. This can temporarily block unrelated Docker daemons that use the same project name. A guard also follows the original project and environment IDs through configuration changes. Sharing an SSH host key is insufficient to identify a Docker target.
+
+Acknowledgement requires the original SSH endpoint and Compose execution route and a fresh observation of the original Docker daemon. For the Docker CLI plugin, DevFlow uses the same executable and working directory to query the Docker daemon ID and check it before a guarded command. Independently verified SSH host-key rotation can be followed by a fresh observation when the execution route and daemon still match. Changes to the Docker context or daemon can prevent acknowledgement. Separate Compose executables and installations without a reliable daemon ID can still report status, but an unknown operation recorded without that ID stays blocked. DevFlow cannot reconcile independent app data directories, external tools, or daemon identity reuse.
+
+Upgrading the audit database keeps existing history and adds a separate acknowledgement table. Old unresolved rows with insufficient target identity remain protected. The UI offers no override for unverifiable rows. If remote audit recovery or an operation audit write fails, restore access to the application data directory and restart DevFlow before retrying remote mutations.
+
 ## Development checks
 
 ```sh
@@ -78,3 +130,7 @@ The dashboard and menu bar monitor one sync at a time. Each workflow runs one lo
 Output redaction covers common labeled secrets, authentication headers, URL credentials, and private key blocks. It suppresses the rest of a stream after an oversized line. Arbitrary unlabeled values cannot reliably be identified as secrets. Scripts must handle sensitive output appropriately.
 
 The native app was tested on Apple silicon. Minimum supported macOS version and Intel support remain open. See [ARCHITECTURE.md](ARCHITECTURE.md) and [ROADMAP.md](ROADMAP.md) for later phases.
+
+### Remote verification limits
+
+Phase 3.1C verified legacy quiet status against standalone Compose 1.23.1 with Docker 20.10.17. Phase 3.1D used synthetic Compose capabilities and disposable loopback SSH for combined logs and project restart. Real adoption of those actions requires separate approval. Quiet status reports the containers returned by the installed command, and some releases may omit stopped instances. Inventory checks and restart are separate remote commands, so external changes between them remain possible. Remote command cancellation and application quit close local SSH channels. A remote process may continue after the channel closes.

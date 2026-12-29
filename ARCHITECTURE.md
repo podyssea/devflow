@@ -1,6 +1,6 @@
 # DevFlow architecture
 
-These decisions define module ownership. Phase 1 implements the local sync workflow, SQLite history, and desktop presentation. Phase 2 adds a native menu bar, read-only Git status, and macOS launch requests.
+These decisions define module ownership. Phase 1 implements the local sync workflow, SQLite history, and desktop presentation. Phase 2 adds a native menu bar, read-only Git status, and macOS launch requests. Phase 3 adds environment-scoped SSH, a replaceable Compose provider, and bounded remote log streaming.
 
 ## Module boundaries
 
@@ -43,6 +43,28 @@ Closing the main window hides it when the menu bar is available. The tray uses a
 
 The Git adapter reads porcelain v2 status with optional locks and filesystem monitor hooks disabled. The controller debounces focus and selection refreshes and discards results from older requests. The macOS launcher passes an application identifier or bundle path and optional local target via an argument list. A successful response means macOS accepted the request. Opening a document or profile is owned by the target application.
 
+## Remote environments
+
+Optional SSH, Compose, log, and management URL settings extend YAML version 1. The SSH adapter accepts an explicit agent or key file and a configured OpenSSH trust file. It requires an enrolled public key for the exact endpoint and does not inherit ambient SSH client configuration. A key-file passphrase may be resolved through the native macOS Keychain adapter. The credential reference is an account name under the DevFlow SSH service.
+
+The remote service binds mutations to a resolved target and a verified SSH session and persists the operation before dispatch. Active and unresolved operations conservatively block the same Compose project name across all endpoints and Docker daemons in one DevFlow data directory. The original logical environment and execution route also help catch configuration changes. Shared SSH host keys establish transport trust and do not establish daemon equivalence. Name matching can create false-positive conflicts across unrelated daemons.
+
+SQLite recovers interrupted entries as unknown and restores the application guard on startup. Acknowledgement binds a specific audit ID to a fresh observation of the original endpoint, Compose execution route, and daemon ID. The Docker CLI plugin queries and checks that ID using the same executable and working directory. Legacy records without sufficient evidence remain blocked. An independently verified host-key rotation can be followed by a fresh observation of the same route and daemon. A receipt records the observation and the current verified SSH key separately, leaving the original unknown outcome and target evidence intact. The UI requires independent operator verification and the application rejects acknowledgement on evidence of ongoing work. A fresh container observation does not confirm the remote command outcome or establish that a remote command has stopped.
+
+Audit recovery and operation write failures put remote mutations in a failed-closed state while leaving read-only monitoring available. A failed acknowledgement leaves its original guard active. DevFlow does not coordinate operations from other data directories or external tools. A reported daemon ID and an execution route are evidence from the verified remote host, with limits when host configuration or daemon identity changes.
+
+Opt-in volume removal requires a short-lived single-use confirmation tied to that action and target. Start uses `up --detach --no-recreate --no-build`. Stop and restart leave volumes in place, and restart does not rebuild images. Configuration changes may require recreation outside these lifecycle actions.
+
+Project restart is a separate application action that uses Compose `restart` without a service operand. Its single-use confirmation expires after 30 seconds and binds the SSH session, route, daemon evidence when available, configured service list, and observed container IDs and states. DevFlow reserves the Compose project and persists the operation before refreshing the inventory on the original connection. A stale, incomplete or changed observation prevents dispatch. The existing project guard also applies to service operations. A failed dispatched project restart is audited as unknown because it may have changed a subset of containers. The post-command refresh reports observed status independently of the command outcome.
+
+Container observations carry their last refresh time. A disconnected target, failed refresh, or expired observation is stale. Monitoring can reconnect with three backoff attempts per outage. A successful reconnect refreshes the selected environment and never replays a dispatched mutation. The Qt lifecycle waits for local and remote shutdown before releasing the application lock.
+
+The Compose adapter separates service discovery from individual container status and only exposes typed lifecycle actions. A log subscription binds one target to a named service or all services. The adapter checks `logs --help` for the required switches and omits the service argument for combined observation. The SSH layer redacts raw lines before parsing. Each subscription owns its bounded buffer and traceback parser, which tracks identifiable replica prefixes separately. Records without an identifiable prefix are retained for display and excluded from traceback assembly. Cancellation closes the subscription's output gate before the SSH channel is cancelled. Switching scope attaches a new buffer, and delayed callbacks cannot enter either the closed buffer or its replacement. The browser link opens a validated HTTP(S) URL.
+
+The adapter selects a status command from the options advertised by `ps --help`. It caches capabilities for up to 32 SSH session and Compose route pairs, including the configured executable, working directory, ordered files and project. A different session or route probes again. A recognized rejection of an advertised option or a guarded Docker daemon mismatch invalidates the entry. The current refresh fails and the next refresh probes again. Other command failures follow the ordinary error path. The SSH adapter exposes typed hints for recognized errors without returning raw stderr.
+
+The structured path uses JSON when Compose advertises both `--all` and `--format`. Quiet status validates the complete list before issuing container-scoped inspections. Inspections collect only fields needed to identify the project and service and display state and health. A missing-container response naming a listed ID triggers one complete retry. A failed retry or malformed response leaves any prior successful snapshot stale. Standalone Compose status carries no daemon identity because a separate Docker CLI may resolve a different daemon. This keeps acknowledgement of unknown operations subject to the existing identity requirements.
+
 ## Decisions and assumptions to validate
 
 | Before | Open decision or assumption | Evidence needed |
@@ -50,8 +72,7 @@ The Git adapter reads porcelain v2 status with optional locks and filesystem mon
 | Distribution | Minimum macOS version and Intel support | The native PySide6/qasync lifecycle check passed on Apple silicon. Establish supported versions and architectures from target developer Macs and packaging tests. |
 | Phase 1 fixture, before real sync adoption | Existing script invocation, output, concurrency, and cancellation | Fixture proves DevFlow's contract. Validate the real script's interpreter, working directory, inputs, exit semantics, and child processes before enabling it. Per-file tracking depends on an output format that supports it. |
 | Tool adoption | Installed PyCharm edition and TablePlus profile format | Use configurable bundle identifiers or application paths. Verify any real profile locally before offering it as a team example. |
-| Phase 3 | SSH host enrollment and authentication | Choose the trusted host-key source and enrollment flow. Validate SSH agent or configured key reference support and any required Keychain credentials. |
-| Phase 3 | Compose variant and remote paths | Validate the configured executable and project directory with synthetic targets. Support deployment-specific choices such as `docker compose` or `docker-compose` where needed. |
+| Real infrastructure adoption | SSH deployment and Compose compatibility | Independently enroll the host key. Verify the approved credential, remote path, Docker daemon, Compose version and machine-readable capabilities, and required host permissions in a disposable environment. |
 | Phase 4 | MySQL connection modes and saved query storage | Determine whether direct TLS, SSH tunnelling, or both are required. Validate read-only grants and choose local storage for saved query definitions. |
 | Phase 5 | Packaging, notification delivery, and distribution | Validate PyInstaller on supported Macs. Decide bundle identity, signing, notarization, notification permissions, and distribution based on how the app will be installed. |
 

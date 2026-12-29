@@ -18,6 +18,9 @@ class MenuBar(QSystemTrayIcon):
         self.status = self._menu.addAction("")
         self.target.setEnabled(False)
         self.status.setEnabled(False)
+        self.ssh_status = self._menu.addAction("")
+        self.ssh_status.setEnabled(False)
+        self.ssh_status.setVisible(False)
         self._menu.addSeparator()
         self.run_action = self._menu.addAction("Run Sync", self.run_requested.emit)
         self.cancel_action = self._menu.addAction("Cancel Sync", controller.cancel_sync)
@@ -33,6 +36,8 @@ class MenuBar(QSystemTrayIcon):
         self.setContextMenu(self._menu)
         controller.state_changed.connect(self.refresh)
         controller.run_updated.connect(self.refresh)
+        if controller.remote is not None:
+            controller.remote.changed.connect(self.refresh)
         self._menu.aboutToShow.connect(self.refresh)
         self.refresh()
 
@@ -43,6 +48,12 @@ class MenuBar(QSystemTrayIcon):
         if controller.run is not None:
             status = f"{status} · {controller.run_target}"
         self.status.setText(status.replace("&", "&&"))
-        self.setToolTip(f"DevFlow\n{controller.target_label}\n{status}")
+        remote = controller.remote
+        ssh = f"SSH {remote.state.value.lower()}" if remote and remote.target else ""
+        self.ssh_status.setVisible(bool(ssh))
+        self.ssh_status.setText(ssh)
+        self.setToolTip(
+            "\n".join(filter(None, ("DevFlow", controller.target_label, status, ssh)))
+        )
         self.run_action.setEnabled(controller.can_run)
         self.cancel_action.setEnabled(controller.can_cancel)

@@ -8,6 +8,7 @@ from devflow.application.sync import ActiveRun, SyncError, SyncService, SyncTarg
 from devflow.domain.configuration import Configuration, Environment, LaunchKind, Project
 from devflow.domain.runs import Run, RunStatus
 from devflow.integrations.desktop_contracts import GitError, GitStatus, LaunchError
+from devflow.presentation.remote_controller import RemoteController
 
 GIT_DEBOUNCE_MS = 220
 
@@ -20,10 +21,16 @@ class DesktopController(QObject):
     git_changed = Signal()
     launch_changed = Signal()
 
-    def __init__(self, sync: SyncService, tools: DeveloperTools) -> None:
+    def __init__(
+        self,
+        sync: SyncService,
+        tools: DeveloperTools,
+        remote: RemoteController | None = None,
+    ) -> None:
         super().__init__()
         self.sync = sync
         self.tools = tools
+        self.remote = remote
         self.config: Configuration | None = None
         self.project: Project | None = None
         self.environment: Environment | None = None
@@ -294,7 +301,10 @@ class DesktopController(QObject):
             self._load_task,
             self._run_task,
         )
-        await self.sync.shutdown()
+        if self.remote is not None:
+            await asyncio.gather(self.sync.shutdown(), self.remote.shutdown())
+        else:
+            await self.sync.shutdown()
         await asyncio.gather(
             *(task for task in background if task is not None), return_exceptions=True
         )

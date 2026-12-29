@@ -1,0 +1,60 @@
+# Planning example. Copy outside the repository only after onboarding approval.
+# Uncomment each optional section only when its stage has been approved.
+schema_version: 1
+
+projects:
+  - id: local-project
+    name: Local development project
+    # Stage 2. Set directory to the project location and set git_directory
+    # separately only when the Git root differs.
+    # directory: "/ABSOLUTE/PATH/TO/LOCAL/PROJECT"
+    # git_directory: "/ABSOLUTE/PATH/TO/GIT/ROOT"
+    # Approve each launcher independently. Use either bundle_id or application_path.
+    # launchers:
+    #   pycharm:
+    #     bundle_id: com.jetbrains.pycharm
+    #     target_path: "/ABSOLUTE/PATH/TO/PYCHARM/PROJECT"
+    #   tableplus:
+    #     bundle_id: com.tinyapp.TablePlus
+    #     # Omit target_path for app-only launch.
+    #     # target_path: "/ABSOLUTE/PATH/TO/APPROVED/LOCAL/PROFILE"
+    environments:
+      - id: development
+        name: Development
+        sync_workflow: sync-disabled
+        # Stage 3. Enable only SSH after connection approval and independent host enrollment.
+        # ssh:
+        #   hostname: devhost.example.invalid
+        #   port: 22
+        #   username: developer
+        #   known_hosts: "/ABSOLUTE/PATH/TO/VERIFIED/KNOWN_HOSTS"
+        #   auth: agent
+        #   # For an approved key-file setup, replace agent with key_file and set:
+        #   # key_file: "/ABSOLUTE/PATH/TO/PRIVATE_KEY_REFERENCE"
+        #   # passphrase_ref: local-keychain-account-reference
+        #   connect_timeout: 10
+        #   command_timeout: 30
+        # Stage 4. Requires an approved server-side read-only command boundary.
+        # compose:
+        #   executable: docker compose
+        #   # binary: "/ABSOLUTE/REMOTE/PATH/TO/DOCKER"
+        #   directory: "/ABSOLUTE/REMOTE/PATH/TO/COMPOSE/PROJECT"
+        #   files: [compose.yaml, compose.override.yaml]
+        #   project_name: approved-compose-project
+        #   allow_volume_removal: false
+        # Stage 5. Start with one approved service and a small log tail.
+        # logs:
+        #   tail: 10
+        # Enable independently after approval for browser navigation.
+        # management_url: "https://management.example.invalid/"
+
+workflows:
+  - id: sync-disabled
+    name: Sync disabled during read-only onboarding
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: ["-c", "printf '%s\n' 'Sync is disabled during read-only onboarding.' >&2; exit 1"]
+        working_directory: "."
+        timeout_seconds: 5

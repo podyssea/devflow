@@ -92,6 +92,11 @@ def apply_theme(app: QApplication) -> None:
         QPushButton:disabled, QPushButton#primary:disabled {{
             color: {colors.muted}; background: {colors.background}; border-color: {colors.border};
         }}
+        QLineEdit {{
+            color: {colors.text}; background: {colors.panel}; border: 1px solid {colors.border};
+            placeholder-text-color: {colors.muted}; border-radius: 6px; padding: 5px 8px;
+        }}
+        QLineEdit:focus {{ border-color: {colors.accent}; }}
         QPlainTextEdit#console {{
             color: {colors.console_text}; background: {colors.console};
             border: 0; border-radius: 6px; padding: 10px;
