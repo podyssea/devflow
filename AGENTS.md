@@ -1,6 +1,6 @@
 # Working on DevFlow
 
-Read the [product scope](PRODUCT.md), [architecture](ARCHITECTURE.md), and [roadmap](ROADMAP.md) before changing behavior. Phase 1 is approved. Obtain explicit approval before starting a later phase.
+Read the [product scope](PRODUCT.md), [architecture](ARCHITECTURE.md), and [roadmap](ROADMAP.md) before changing behavior. Phase 2 is approved. Obtain explicit approval before starting a later phase.
 
 ## Implementation conventions
 

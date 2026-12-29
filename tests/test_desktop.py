@@ -1,0 +1,196 @@
+import asyncio
+from collections.abc import Callable, Iterator
+from pathlib import Path
+
+import pytest
+from PySide6.QtWidgets import QApplication
+from qasync import QEventLoop
+
+from devflow.application.developer_tools import DeveloperTools
+from devflow.application.sync import SyncService
+from devflow.domain.configuration import LocalCommand
+from devflow.domain.runs import RunStatus
+from devflow.integrations.contracts import CommandResult, CommandStatus, OutputSink
+from devflow.integrations.desktop_contracts import GitStatus, LaunchRequest
+from devflow.persistence.configuration import YamlConfiguration
+from devflow.persistence.history import SQLiteRunHistory
+from devflow.presentation.controller import DesktopController
+from devflow.presentation.tray import MenuBar
+from devflow.presentation.window import MainWindow
+from devflow.workflows.local_sync import LocalSyncWorkflow
+
+EXAMPLE = Path(__file__).parents[1] / "examples" / "config.example.yaml"
+
+
+class ControlledCommand:
+    def __init__(self) -> None:
+        self.targets: list[tuple[str, ...]] = []
+        self.ready = asyncio.Event()
+
+    async def execute(
+        self,
+        command: LocalCommand,
+        *,
+        directory: Path,
+        cancel: asyncio.Event,
+        output: OutputSink,
+    ) -> CommandResult:
+        self.targets.append(command.args)
+        self.ready.set()
+        await cancel.wait()
+        return CommandResult(CommandStatus.CANCELLED)
+
+
+class DeferredGit:
+    def __init__(self) -> None:
+        self.calls: list[Path] = []
+        self.release_first = asyncio.Event()
+
+    async def status(self, directory: Path) -> GitStatus:
+        self.calls.append(directory)
+        if len(self.calls) == 1:
+            await self.release_first.wait()
+        return GitStatus(directory.name, 0, 0, 0)
+
+
+class FakeLauncher:
+    async def request_open(self, request: LaunchRequest) -> None:
+        pass
+
+
+@pytest.fixture
+def qt_loop(monkeypatch: pytest.MonkeyPatch) -> Iterator[QEventLoop]:
+    monkeypatch.setenv("QT_QPA_PLATFORM", "offscreen")
+    app = QApplication.instance() or QApplication([])
+    app.setQuitOnLastWindowClosed(False)
+    loop = QEventLoop(app)
+    asyncio.set_event_loop(loop)
+    try:
+        with loop:
+            yield loop
+    finally:
+        asyncio.set_event_loop(None)
+
+
+async def until(check: Callable[[], bool]) -> None:
+    async with asyncio.timeout(4):
+        while not check():
+            await asyncio.sleep(0.02)
+
+
+def make_controller(
+    tmp_path: Path, command: ControlledCommand, git: DeferredGit
+) -> DesktopController:
+    config = tmp_path / "config.yaml"
+    contents = EXAMPLE.read_text().replace(
+        "\nworkflows:",
+        """  - id: second
+    name: Second project
+    directory: ./second-project
+    environments:
+      - id: second-env
+        name: Second environment
+        sync_workflow: sync-demo
+
+workflows:""",
+    )
+    config.write_text(contents)
+    sync = SyncService(
+        YamlConfiguration(config),
+        SQLiteRunHistory(tmp_path / "history.sqlite3"),
+        LocalSyncWorkflow(command),
+    )
+    return DesktopController(sync, DeveloperTools(git, FakeLauncher(), tmp_path))
+
+
+def test_menu_and_dashboard_share_selection_execution_and_shutdown(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        command = ControlledCommand()
+        controller = make_controller(tmp_path, command, DeferredGit())
+        window = MainWindow(controller)
+        tray = MenuBar(controller)
+        tray.run_requested.connect(window.request_sync)
+        tray.open_requested.connect(window.restore)
+        tray.settings_requested.connect(window.open_settings)
+        window.hide_on_close = True
+        window.show()
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+        assert tray.icon().isMask()
+        assert tray.target.text() == "Sample Studio / Sandbox"
+
+        cancellation = window.dashboard.environment.findData("cancellation")
+        window.dashboard.environment.setCurrentIndex(cancellation)
+        assert tray.target.text() == "Sample Studio / Cancellation demo"
+        tray.run_action.trigger()
+        await asyncio.wait_for(command.ready.wait(), 2)
+        assert controller.run is not None
+        original = controller.run
+        window.dashboard.run_requested.emit()
+        assert controller.run is original
+        assert command.targets == [("./sync_fixture.sh", "cancellation")]
+
+        window.dashboard.project.setCurrentIndex(
+            window.dashboard.project.findData("second")
+        )
+        assert tray.target.text() == "Second project / Second environment"
+        assert controller.can_cancel and not controller.can_run
+        assert "Sample Studio / Cancellation demo" in tray.status.text()
+        window.close()
+        assert not window.isVisible()
+        assert controller.can_cancel and not controller.quitting
+        tray.cancel_action.trigger()
+        await until(lambda: controller.can_run)
+        assert original.run.status is RunStatus.CANCELLED
+        assert (
+            original.run.project_id == "studio"
+            and original.run.environment_id == "cancellation"
+        )
+
+        tray.settings_action.trigger()
+        assert (
+            window.isVisible() and window.navigation.currentItem().text() == "Settings"
+        )
+        command.ready.clear()
+        window.dashboard.run_requested.emit()
+        await asyncio.wait_for(command.ready.wait(), 2)
+        assert controller.run is not None and controller.run is not original
+        tray.quit_action.trigger()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+        assert controller.history[0].status is RunStatus.CANCELLED
+        window.hide()
+
+    qt_loop.run_until_complete(test())
+
+
+def test_git_refresh_debounces_and_discards_stale_results(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        reader = DeferredGit()
+        controller = make_controller(tmp_path, ControlledCommand(), reader)
+        published: list[str] = []
+
+        def observe() -> None:
+            if controller.git and controller.git.branch:
+                published.append(controller.git.branch)
+
+        controller.git_changed.connect(observe)
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+        await until(lambda: len(reader.calls) == 1)
+        controller.select_project("second")
+        for _ in range(4):
+            controller.refresh_git()
+        reader.release_first.set()
+        await until(lambda: published == ["second-project"])
+        assert [path.name for path in reader.calls] == [
+            "sample-project",
+            "second-project",
+        ]
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())

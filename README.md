@@ -1,6 +1,6 @@
 # DevFlow
 
-DevFlow is a local-first macOS desktop app for developer workflows. Phase 1 provides a dashboard that runs a configured local sync fixture, streams its output, and records the outcome in SQLite. The example uses synthetic data and runs entirely on your Mac.
+DevFlow is a local-first macOS desktop and menu bar app for developer workflows. It runs configured local syncs, streams output, records history in SQLite, and brings Git status and app launch actions into the dashboard. The example uses synthetic data and runs entirely on your Mac.
 
 ## Install and launch
 
@@ -16,11 +16,13 @@ Set up the synthetic configuration in a fresh temporary directory and launch the
 devflow_data="$(mktemp -d "${TMPDIR:-/tmp}/devflow-demo.XXXXXX")"
 cp examples/config.example.yaml "$devflow_data/config.yaml"
 cp examples/sync_fixture.sh "$devflow_data/sync_fixture.sh"
+mkdir "$devflow_data/sample-project"
+git -C "$devflow_data/sample-project" init -b demo
 export DEVFLOW_DATA_DIR="$devflow_data"
 uv run python -m devflow
 ```
 
-Relaunch from the same terminal to see the same history. To keep the example in the default application data directory, use the commands below. The copy commands preserve any existing files with the same names.
+The example creates a disposable Git repository. The **Git status** card shows an actionable message if Git is unavailable, and the sync fixture still works. Relaunch from the same terminal to see the same history. To keep the example in the default application data directory, use the commands below. The copy commands preserve any existing files with the same names.
 
 ```sh
 unset DEVFLOW_DATA_DIR
@@ -36,17 +38,29 @@ uv run python -m devflow
 - **Default directory** `~/Library/Application Support/DevFlow/`. Set `DEVFLOW_DATA_DIR` to an absolute path outside the repository to use a separate configuration and history.
 - **Configuration** `config.yaml` uses `schema_version: 1`. Each project, environment, and workflow has a stable ID. Environment IDs are unique within each project. An environment's `sync_workflow` points to a workflow ID.
 - **Command settings** The `local_command` step accepts `executable`, `args`, `working_directory`, and `timeout_seconds`. Working directories are relative to the YAML directory unless absolute. The executable and arguments run in that directory. Edit the YAML and use **Settings → Reload configuration**. Use trusted, local scripts and keep credentials out of configuration and arguments. Set `destructive: true` on workflows with destructive effects to require confirmation. The included fixture only prints progress and waits.
-- **Runtime files** `history.sqlite3` stores run metadata, exit codes, and redacted diagnostics. `devflow.lock` limits the data directory to one open instance. Live output stays in bounded memory and clears when the next run starts or the app closes.
+- **Runtime files** `history.sqlite3` stores run metadata, exit codes, and redacted diagnostics. `devflow.lock` limits the data directory to one open instance. Live output stays in bounded memory and clears when the next run starts or DevFlow quits.
 
-## Verify the desktop workflow
+## Menu bar and lifecycle
 
-1. Launch with the temporary example above. In **Dashboard**, **Sample Studio** and **Sandbox** should be selected. Click **Run sync** and watch progress arrive before the status changes to **Succeeded**.
-2. Select **Failure demo** and run it. Confirm that the status is **Failed**, the diagnostic shows exit code 7, and the synthetic token prints as `[redacted]`.
-3. Select **Timeout demo** and run it. Confirm that **Failed** appears with a timeout diagnostic.
-4. Select **Cancellation demo**, run it, then click **Cancel** when the waiting message appears. Confirm **Cancelled**. Start it again and close the window while it is active to exercise shutdown cleanup.
-5. Relaunch with the same data directory and open **Run history**. Check the target, workflow, timestamps, status, and exit information. Select a row to see its diagnostic.
-6. In the temporary configuration, change `schema_version` to `99` and click **Reload configuration** in **Settings**. Verify that the error names the supported version and **Run sync** is disabled. Restore version `1` and reload.
-7. Check the dashboard and history in both macOS appearances. Tab through the selectors and buttons to check focus and keyboard operation.
+The DevFlow menu bar icon shows the selected project and environment and the current sync status. Use it to start or cancel a sync, open DevFlow or Settings, or quit. The menu bar and Dashboard share one sync. You can change selections during a run. The live output and Cancel action stay tied to the original target, which is shown next to the output and in the menu bar while the run is active.
+
+Closing the main window hides it and keeps the menu bar available. An active sync continues. **Quit DevFlow**, including the app's quit shortcut, requests cancellation, waits for local process cleanup and the history write, and then exits. If the menu bar is unavailable, closing the window follows the quit path so DevFlow remains reachable.
+
+## Local Git and launch actions
+
+- Set `directory` on a project for its local folder. `git_directory` optionally selects a separate repository. Both are relative to the YAML directory unless absolute. The Dashboard refreshes Git on project changes, on window activation, and when you click **Refresh**. Git status is read-only and counts working-tree modifications, staged changes, and untracked files separately. A file can count as both modified and staged.
+- Under a project's `launchers`, use the optional keys `pycharm`, `tableplus`, `finder`, and `terminal`. Each can specify a `bundle_id` or `application_path`, a local `target_path`, and an `args` list. Finder, Terminal, and PyCharm use the project directory by default. TablePlus is enabled when explicitly configured. A TablePlus action may submit a local document or start the app without a document. Keep credentials and database URLs out of launcher settings.
+- Launchers submit an open request to macOS. An accepted request is confirmation from macOS, with the project or profile outcome left to the target app. Check that app for trust, login, or document prompts.
+- Configuration remains at schema version 1. Existing Phase 1 files can omit the new fields and continue to run syncs.
+
+## Verify the desktop and menu bar
+
+1. Launch the synthetic example. Check that **Sample Studio / Sandbox** appears in the native menu bar and the Dashboard shows the `demo` branch with a clean working tree.
+2. Select **Run Sync** from the menu bar. Close the window while the sync is running, restore it using **Open DevFlow**, and confirm **Succeeded** in the Dashboard and **Run history**.
+3. Start **Cancellation demo**, then select **Sandbox**. Confirm that the active run still shows **Cancellation demo** and cancel it from the menu bar. Start a second cancellation fixture and use **Quit DevFlow**. Relaunch and verify both runs are recorded as **Cancelled**.
+4. Create an untracked test file in the disposable repository while the window is hidden. Restore DevFlow and check the Git counts. Use **Finder** to open the synthetic project folder. Use a configured local test document for an external editor and check the app after the open request.
+5. Run **Failure demo** and **Timeout demo**. Verify that exit code 7, redacted output, and the timeout diagnostic still appear. Set `schema_version` to `99` temporarily and reload in **Settings** to verify the version error. Restore `1` and reload.
+6. Check the dashboard and history in both macOS appearances. Tab through the selectors and buttons to check focus and keyboard operation.
 
 ## Development checks
 
@@ -57,9 +71,9 @@ uv run ruff check .
 uv run ruff format --check .
 ```
 
-## Phase 1 limits
+## Current limits
 
-The dashboard uses one local command per sync workflow. The example simulates progress. History tracks runs rather than individual files. Cancellation cleans up processes in the launched process group. A subprocess that creates its own session can outlive that group. Startup marks active history from an unexpected shutdown as **Interrupted**, since DevFlow cannot verify the prior process's outcome.
+The dashboard and menu bar monitor one sync at a time. Each workflow runs one local command. The example simulates progress. History tracks runs rather than individual files. Cancellation cleans up processes in the launched process group. A subprocess that creates its own session can outlive that group. Startup marks active history from an unexpected shutdown as **Interrupted**, since DevFlow cannot verify the prior process's outcome.
 
 Output redaction covers common labeled secrets, authentication headers, URL credentials, and private key blocks. It suppresses the rest of a stream after an oversized line. Arbitrary unlabeled values cannot reliably be identified as secrets. Scripts must handle sensitive output appropriately.
 

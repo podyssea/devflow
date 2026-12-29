@@ -69,6 +69,9 @@ class SyncService:
     async def recent_runs(self) -> list[Run]:
         return await self._history.recent()
 
+    async def latest_outcomes(self) -> dict[tuple[str, str], RunStatus]:
+        return await self._history.latest_outcomes()
+
     def target(self, project_id: str, environment_id: str) -> SyncTarget:
         if self._config is not None:
             for project in self._config.projects:

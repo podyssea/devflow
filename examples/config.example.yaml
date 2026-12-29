@@ -3,6 +3,13 @@ schema_version: 1
 projects:
   - id: studio
     name: Sample Studio
+    directory: ./sample-project
+    git_directory: ./sample-project
+    launchers:
+      pycharm:
+        bundle_id: com.jetbrains.pycharm
+      tableplus:
+        bundle_id: com.tinyapp.TablePlus
     environments:
       - id: sandbox
         name: Sandbox

@@ -1,4 +1,4 @@
-from PySide6.QtCore import Qt, Signal
+from PySide6.QtCore import QSignalBlocker, Qt, Signal
 from PySide6.QtGui import QFontDatabase, QTextCursor
 from PySide6.QtWidgets import (
     QComboBox,
@@ -10,13 +10,25 @@ from PySide6.QtWidgets import (
 )
 
 from devflow.application.sync import ActiveRun
-from devflow.domain.configuration import Configuration, Project
+from devflow.domain.configuration import LaunchKind
 from devflow.presentation.components import label, page, panel
+from devflow.presentation.controller import DesktopController
+
+LAUNCH_LABELS = {
+    LaunchKind.PYCHARM: "PyCharm",
+    LaunchKind.TABLEPLUS: "TablePlus",
+    LaunchKind.FINDER: "Finder",
+    LaunchKind.TERMINAL: "Terminal",
+}
 
 
 class Dashboard(QWidget):
+    project_selected = Signal(str)
+    environment_selected = Signal(str)
     run_requested = Signal()
     cancel_requested = Signal()
+    git_requested = Signal()
+    launch_requested = Signal(object)
 
     def __init__(self) -> None:
         super().__init__()
@@ -38,6 +50,7 @@ class Dashboard(QWidget):
             field = label(title, role="muted")
             field.setBuddy(selector)
             selector.setAccessibleName(title)
+            selector.setMinimumHeight(26)
             column.addWidget(field)
             column.addWidget(selector)
             row.addLayout(column, 1)
@@ -46,12 +59,14 @@ class Dashboard(QWidget):
         actions = QHBoxLayout()
         self.run_button = QPushButton("Run sync")
         self.run_button.setObjectName("primary")
-        self.cancel_button = QPushButton("Cancel")
+        self.cancel_button = QPushButton("Cancel sync")
         self.status = label("Ready", name="status")
         self.status.setAccessibleName("Current run status")
+        self.last_sync = label("Last sync: —", role="muted")
         actions.addWidget(self.run_button)
         actions.addWidget(self.cancel_button)
         actions.addStretch()
+        actions.addWidget(self.last_sync)
         actions.addWidget(self.status)
         target_layout.addLayout(actions)
 
@@ -63,9 +78,51 @@ class Dashboard(QWidget):
         target_layout.addWidget(self.message)
         content.addWidget(target)
 
+        tools, tools_layout = panel()
+        tools_row = QHBoxLayout()
+        tools_layout.addLayout(tools_row)
+        git_column = QVBoxLayout()
+        git_header = QHBoxLayout()
+        git_header.addWidget(label("Git status", name="sectionTitle"))
+        git_header.addStretch()
+        self.git_refresh = QPushButton("Refresh")
+        self.git_refresh.setAccessibleName("Refresh Git status")
+        self.git_refresh.clicked.connect(self.git_requested.emit)
+        git_header.addWidget(self.git_refresh)
+        git_column.addLayout(git_header)
+        self.git_branch = label("—")
+        self.git_branch.setTextInteractionFlags(
+            Qt.TextInteractionFlag.TextSelectableByMouse
+        )
+        self.git_summary = label("", role="muted", wrap=True)
+        git_column.addWidget(self.git_branch)
+        git_column.addWidget(self.git_summary)
+        tools_row.addLayout(git_column, 1)
+        tools_row.addSpacing(16)
+
+        launch_column = QVBoxLayout()
+        launch_column.addWidget(label("Open in", name="sectionTitle"))
+        launch_actions = QHBoxLayout()
+        self.launch_buttons: dict[LaunchKind, QPushButton] = {}
+        for kind, title in LAUNCH_LABELS.items():
+            button = QPushButton(title)
+            button.clicked.connect(
+                lambda _checked=False, kind=kind: self.launch_requested.emit(kind)
+            )
+            self.launch_buttons[kind] = button
+            launch_actions.addWidget(button)
+        launch_column.addLayout(launch_actions)
+        self.launch_feedback = label("", role="muted", wrap=True)
+        self.launch_feedback.hide()
+        launch_column.addWidget(self.launch_feedback)
+        tools_row.addLayout(launch_column)
+        content.addWidget(tools)
+
         console, console_layout = panel()
         header = QHBoxLayout()
         header.addWidget(label("Live output", name="sectionTitle"))
+        self.output_target = label("", role="muted")
+        header.addWidget(self.output_target)
         header.addStretch()
         self.output_note = label("", role="muted")
         header.addWidget(self.output_note)
@@ -81,68 +138,97 @@ class Dashboard(QWidget):
         console_layout.addWidget(self.output)
         content.addWidget(console, 1)
 
-        self._projects: tuple[Project, ...] = ()
-        self._configured = False
-        self._busy = False
+        self._shown_run: str | None = None
         self._revision = -1
-        self.project.currentIndexChanged.connect(self._select_project)
+        self.project.currentIndexChanged.connect(self._project_selected)
+        self.environment.currentIndexChanged.connect(self._environment_selected)
         self.run_button.clicked.connect(self.run_requested.emit)
         self.cancel_button.clicked.connect(self.cancel_requested.emit)
-        self._update_controls()
 
-    def configure(self, config: Configuration | None) -> None:
-        project_id = self.project.currentData()
-        environment_id = self.environment.currentData()
-        self._projects = config.projects if config else ()
-        self.project.blockSignals(True)
-        self.project.clear()
-        for project in self._projects:
-            self.project.addItem(project.name, project.id)
-        index = self.project.findData(project_id)
-        self.project.setCurrentIndex(max(0, index))
-        self.project.blockSignals(False)
-        self._select_project(self.project.currentIndex())
-        index = self.environment.findData(environment_id)
+    def _project_selected(self, index: int) -> None:
         if index >= 0:
-            self.environment.setCurrentIndex(index)
-        self._configured = bool(self._projects)
-        self._update_controls()
+            self.project_selected.emit(self.project.itemData(index))
 
-    def _select_project(self, index: int) -> None:
-        self.environment.clear()
+    def _environment_selected(self, index: int) -> None:
         if index >= 0:
-            for environment in self._projects[index].environments:
-                self.environment.addItem(environment.name, environment.id)
+            self.environment_selected.emit(self.environment.itemData(index))
 
-    def set_busy(self, busy: bool) -> None:
-        self._busy = busy
-        self._update_controls()
+    def show_selection(self, controller: DesktopController) -> None:
+        with QSignalBlocker(self.project), QSignalBlocker(self.environment):
+            self.project.clear()
+            self.environment.clear()
+            if controller.config:
+                for project in controller.config.projects:
+                    self.project.addItem(project.name, project.id)
+            if controller.project:
+                self.project.setCurrentIndex(
+                    self.project.findData(controller.project.id)
+                )
+                for environment in controller.project.environments:
+                    self.environment.addItem(environment.name, environment.id)
+            if controller.environment:
+                self.environment.setCurrentIndex(
+                    self.environment.findData(controller.environment.id)
+                )
 
-    def _update_controls(self) -> None:
-        can_run = self._configured and not self._busy
-        self.project.setEnabled(can_run)
-        self.environment.setEnabled(can_run)
-        self.run_button.setEnabled(can_run)
-        self.cancel_button.setEnabled(self._busy)
-
-    def set_message(self, message: str) -> None:
+    def show_controls(self, controller: DesktopController) -> None:
+        self.project.setEnabled(controller.can_select)
+        self.environment.setEnabled(controller.can_select)
+        self.run_button.setEnabled(controller.can_run)
+        self.cancel_button.setEnabled(controller.can_cancel)
+        self.git_refresh.setEnabled(controller.can_select)
+        self.status.setText(controller.run_status)
+        outcome = controller.last_outcome
+        self.last_sync.setText(
+            f"Last sync: {outcome.value.title() if outcome else '—'}"
+        )
+        message = controller.message
+        if not message and controller.run and not controller.run_error:
+            message = controller.run.run.diagnostic or ""
         self.message.setText(message)
         self.message.setVisible(bool(message))
+        self.show_launch(controller)
 
-    def reset_output(self) -> None:
-        self.output.clear()
-        self.output_note.clear()
-        self._revision = -1
+    def show_git(self, controller: DesktopController) -> None:
+        status = controller.git
+        if status is None:
+            self.git_branch.setText("—")
+            self.git_summary.setText(controller.git_message)
+            return
+        self.git_branch.setText(status.branch or "Detached HEAD")
+        if status.dirty:
+            self.git_summary.setText(
+                f"Dirty · {status.modified} modified · {status.staged} staged · "
+                f"{status.untracked} untracked"
+            )
+        else:
+            self.git_summary.setText("Clean working tree")
 
-    def show_run(self, handle: ActiveRun) -> None:
-        run = handle.run
-        self.status.setText(
-            "Cancelling…" if handle.cancelling else run.status.value.title()
+    def show_launch(self, controller: DesktopController) -> None:
+        for kind, button in self.launch_buttons.items():
+            button.setEnabled(controller.launch_available(kind))
+            configured = bool(
+                controller.project
+                and controller.tools.launch_available(controller.project, kind)
+            )
+            button.setToolTip(
+                "" if configured else "Configure this launcher for the project."
+            )
+        self.launch_feedback.setText(controller.launch_message)
+        self.launch_feedback.setVisible(bool(controller.launch_message))
+        self.launch_feedback.setProperty(
+            "role", "alert" if controller.launch_error else "muted"
         )
-        if handle.cancelling:
-            self.cancel_button.setEnabled(False)
-        if run.diagnostic:
-            self.set_message(run.diagnostic)
+        self.launch_feedback.style().unpolish(self.launch_feedback)
+        self.launch_feedback.style().polish(self.launch_feedback)
+
+    def show_run(self, handle: ActiveRun, target: str) -> None:
+        if handle.run.id != self._shown_run:
+            self._shown_run = handle.run.id
+            self._revision = -1
+            self.output.clear()
+            self.output_note.clear()
+            self.output_target.setText(target)
         if handle.output.revision != self._revision:
             scrollbar = self.output.verticalScrollBar()
             follow_tail = scrollbar.value() >= scrollbar.maximum()

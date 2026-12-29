@@ -1,39 +1,33 @@
-import asyncio
-
-from PySide6.QtCore import QTimer
+from PySide6.QtCore import QEvent, Qt
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QFrame,
     QHBoxLayout,
     QListWidget,
+    QListWidgetItem,
     QMainWindow,
     QMessageBox,
     QStackedWidget,
+    QStyle,
     QVBoxLayout,
     QWidget,
 )
 
-from devflow.application.contracts import ConfigurationError, HistoryError
-from devflow.application.sync import ActiveRun, SyncError, SyncService
 from devflow.presentation.components import label
+from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import Dashboard
 from devflow.presentation.pages import HistoryPage, SettingsPage
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, service: SyncService) -> None:
+    def __init__(self, controller: DesktopController) -> None:
         super().__init__()
+        self._controller = controller
+        self.hide_on_close = False
+        self._confirmation: QMessageBox | None = None
         self.setWindowTitle("DevFlow")
-        self.resize(984, 660)
-        self.setMinimumSize(740, 520)
-        self._service = service
-        self.closed = asyncio.Event()
-        self._closing = False
-        self._can_close = False
-        self._history_ready = False
-        self._loading: asyncio.Task[None] | None = None
-        self._watcher: asyncio.Task[None] | None = None
-        self._run: ActiveRun | None = None
+        self.resize(984, 720)
+        self.setMinimumSize(780, 570)
 
         workspace = QWidget()
         workspace.setObjectName("workspace")
@@ -49,147 +43,128 @@ class MainWindow(QMainWindow):
         sidebar_layout.setContentsMargins(14, 26, 14, 14)
         sidebar_layout.setSpacing(18)
         sidebar_layout.addWidget(label("DevFlow", name="brand"))
-        navigation = QListWidget()
-        navigation.setAccessibleName("Navigation")
-        navigation.setObjectName("navigation")
-        navigation.addItems(("Dashboard", "Run history", "Settings"))
-        sidebar_layout.addWidget(navigation, 1)
+        self.navigation = QListWidget()
+        self.navigation.setAccessibleName("Navigation")
+        self.navigation.setObjectName("navigation")
+        for title, icon in (
+            ("Dashboard", QStyle.StandardPixmap.SP_ComputerIcon),
+            ("Run history", QStyle.StandardPixmap.SP_FileDialogDetailedView),
+            ("Settings", QStyle.StandardPixmap.SP_FileDialogContentsView),
+        ):
+            self.navigation.addItem(
+                QListWidgetItem(self.style().standardIcon(icon), title)
+            )
+        sidebar_layout.addWidget(self.navigation, 1)
         layout.addWidget(sidebar)
 
         self.dashboard = Dashboard()
         self.history = HistoryPage()
-        self.settings = SettingsPage(service.configuration_path)
-        pages = QStackedWidget()
+        self.settings = SettingsPage(controller.sync.configuration_path)
+        self._pages = QStackedWidget()
         for widget in (self.dashboard, self.history, self.settings):
-            pages.addWidget(widget)
-        layout.addWidget(pages, 1)
-        navigation.currentRowChanged.connect(pages.setCurrentIndex)
-        navigation.setCurrentRow(0)
+            self._pages.addWidget(widget)
+        layout.addWidget(self._pages, 1)
+        self.navigation.currentRowChanged.connect(self._pages.setCurrentIndex)
+        self.navigation.setCurrentRow(0)
 
-        self.dashboard.run_requested.connect(self._start_sync)
-        self.dashboard.cancel_requested.connect(self._cancel_sync)
-        self.settings.reload_requested.connect(self.reload_configuration)
-        self._timer = QTimer(self)
-        self._timer.setInterval(100)
-        self._timer.timeout.connect(self._show_run)
+        self.dashboard.project_selected.connect(controller.select_project)
+        self.dashboard.environment_selected.connect(controller.select_environment)
+        self.dashboard.run_requested.connect(self.request_sync)
+        self.dashboard.cancel_requested.connect(controller.cancel_sync)
+        self.dashboard.git_requested.connect(controller.refresh_git)
+        self.dashboard.launch_requested.connect(controller.request_launch)
+        self.settings.reload_requested.connect(controller.load_configuration)
+
+        controller.selection_changed.connect(self._show_selection)
+        controller.state_changed.connect(self._show_controls)
+        controller.run_updated.connect(self._show_run)
+        controller.history_changed.connect(self._show_history)
+        controller.git_changed.connect(self._show_git)
+        controller.launch_changed.connect(self._show_launch)
+        self._show_controls()
 
         quit_action = self.menuBar().addMenu("DevFlow").addAction("Quit DevFlow")
         quit_action.setMenuRole(QAction.MenuRole.QuitRole)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
-        quit_action.triggered.connect(self.close)
+        quit_action.triggered.connect(controller.request_quit)
 
-    def reload_configuration(self) -> None:
-        if self._closing or (self._loading and not self._loading.done()):
+    def restore(self) -> None:
+        if self._controller.quitting:
             return
-        self._loading = asyncio.create_task(self._load())
+        if self.isMinimized():
+            self.showNormal()
+        else:
+            self.show()
+        self.raise_()
+        self.activateWindow()
 
-    async def _load(self) -> None:
-        self.settings.reload_button.setEnabled(False)
-        self.dashboard.set_busy(True)
-        config_error = ""
-        history_error = ""
-        try:
-            if not self._history_ready:
-                await self._service.initialize_history()
-                self._history_ready = True
-            await self._refresh_history()
-        except HistoryError as error:
-            history_error = str(error)
+    def open_settings(self) -> None:
+        self.navigation.setCurrentRow(self._pages.indexOf(self.settings))
+        self.restore()
 
-        try:
-            config = await self._service.load_configuration()
-        except ConfigurationError as error:
-            config = None
-            config_error = str(error)
-        self.dashboard.configure(config if self._history_ready else None)
-        self.dashboard.set_message(
-            "\n".join(filter(None, (config_error, history_error)))
-        )
-        self.settings.result.setText(
-            config_error or "Configuration loaded · schema version 1"
-        )
-        self.dashboard.set_busy(False)
-        self.settings.reload_button.setEnabled(True)
-
-    async def _refresh_history(self) -> None:
-        self.history.set_runs(await self._service.recent_runs())
-
-    def _start_sync(self) -> None:
-        try:
-            target = self._service.target(
-                self.dashboard.project.currentData(),
-                self.dashboard.environment.currentData(),
-            )
-            confirmed = False
-            if target.workflow.destructive:
-                dialog = QMessageBox(self)
-                dialog.setWindowTitle("Confirm destructive sync")
-                dialog.setTextFormat(self.dashboard.message.textFormat())
-                dialog.setText(
-                    f"Run {target.workflow.name} for "
-                    f"{self.dashboard.project.currentText()} / "
-                    f"{self.dashboard.environment.currentText()}?"
-                )
-                dialog.setStandardButtons(
-                    QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-                )
-                dialog.setDefaultButton(QMessageBox.StandardButton.No)
-                confirmed = dialog.exec() == QMessageBox.StandardButton.Yes
-                if not confirmed:
-                    return
-            self._run = self._service.start_sync(target, confirmed=confirmed)
-        except SyncError as error:
-            self.dashboard.set_message(str(error))
+    def request_sync(self) -> None:
+        target = self._controller.sync_target()
+        if target is None or self._confirmation is not None:
+            return
+        if not target.workflow.destructive:
+            self._controller.start_sync(target)
             return
 
-        self.settings.reload_button.setEnabled(False)
-        self.dashboard.set_message("")
-        self.dashboard.reset_output()
-        self.dashboard.set_busy(True)
-        self._show_run()
-        self._timer.start()
-        self._watcher = asyncio.create_task(self._watch_run(self._run))
+        self.restore()
+        dialog = QMessageBox(self)
+        self._confirmation = dialog
+        dialog.setWindowTitle("Confirm destructive sync")
+        dialog.setTextFormat(Qt.TextFormat.PlainText)
+        dialog.setText(
+            f"Run {target.workflow.name} for {self._controller.target_label}?"
+        )
+        dialog.setStandardButtons(
+            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
+        )
+        dialog.setDefaultButton(QMessageBox.StandardButton.No)
 
-    def _cancel_sync(self) -> None:
-        if self._run is not None:
-            self._run.cancel()
-            self._show_run()
+        def finish(result: int) -> None:
+            self._confirmation = None
+            if result == QMessageBox.StandardButton.Yes:
+                self._controller.start_sync(target, confirmed=True)
+            dialog.deleteLater()
+
+        dialog.finished.connect(finish)
+        dialog.open()
+
+    def _show_selection(self) -> None:
+        self.dashboard.show_selection(self._controller)
+
+    def _show_controls(self) -> None:
+        self.dashboard.show_controls(self._controller)
+        self.settings.result.setText(self._controller.config_message)
+        self.settings.reload_button.setEnabled(self._controller.can_reload)
+
+    def _show_history(self) -> None:
+        self.history.set_runs(self._controller.history)
+        self._show_controls()
+
+    def _show_git(self) -> None:
+        self.dashboard.show_git(self._controller)
+
+    def _show_launch(self) -> None:
+        self.dashboard.show_launch(self._controller)
 
     def _show_run(self) -> None:
-        if self._run is not None:
-            self.dashboard.show_run(self._run)
+        if self._controller.run is not None:
+            self.dashboard.show_run(self._controller.run, self._controller.run_target)
+            self.dashboard.status.setText(self._controller.run_status)
+            self.dashboard.cancel_button.setEnabled(self._controller.can_cancel)
 
-    async def _watch_run(self, handle: ActiveRun) -> None:
-        try:
-            await handle.wait()
-            self._show_run()
-            await self._refresh_history()
-        except HistoryError as error:
-            self._show_run()
-            self.dashboard.set_message(str(error))
-            self.dashboard.status.setText("History error")
-        finally:
-            self._timer.stop()
-            self.dashboard.set_busy(self._closing)
-            self.settings.reload_button.setEnabled(not self._closing)
+    def changeEvent(self, event: QEvent) -> None:
+        super().changeEvent(event)
+        if event.type() == QEvent.Type.ActivationChange and self.isActiveWindow():
+            self._controller.refresh_git()
 
     def closeEvent(self, event: QCloseEvent) -> None:
-        if self._can_close:
+        if self.hide_on_close:
+            self.hide()
             event.accept()
-            return
-        event.ignore()
-        if not self._closing:
-            self._closing = True
-            asyncio.create_task(self._shutdown())
-
-    async def _shutdown(self) -> None:
-        self.dashboard.set_busy(True)
-        self.settings.reload_button.setEnabled(False)
-        await self._service.shutdown()
-        await asyncio.gather(
-            *(task for task in (self._loading, self._watcher) if task is not None),
-            return_exceptions=True,
-        )
-        self._can_close = True
-        self.close()
-        self.closed.set()
+        else:
+            event.ignore()
+            self._controller.request_quit()

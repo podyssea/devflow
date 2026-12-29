@@ -1,6 +1,6 @@
 # DevFlow architecture
 
-These decisions define module ownership. Phase 1 implements the local sync workflow, SQLite history, and desktop presentation. Later phases add remote capabilities and other integrations.
+These decisions define module ownership. Phase 1 implements the local sync workflow, SQLite history, and desktop presentation. Phase 2 adds a native menu bar, read-only Git status, and macOS launch requests.
 
 ## Module boundaries
 
@@ -20,7 +20,7 @@ A modular monolith allows desktop and menu bar actions to share one process and 
 
 ## Configuration and local state
 
-Versioned YAML holds projects, environments, provider settings, and workflow definitions. Load it through Pydantic and surface actionable validation errors at startup or when a configuration is loaded. Validate references and supported step types before execution. Use stable project, environment, workflow, and run identifiers to associate history with the configuration used at launch. Phase 1 loads `config.yaml` from `~/Library/Application Support/DevFlow/` or the directory set by `DEVFLOW_DATA_DIR`. Settings shows the active path and reloads the file after edits. Treat executable definitions as trusted user input.
+Versioned YAML holds projects, environments, provider settings, and workflow definitions. Load it through Pydantic and surface actionable validation errors at startup or when a configuration is loaded. Validate references and supported step types before execution. Use stable project, environment, workflow, and run identifiers to associate history with the configuration used at launch. Phase 1 loads `config.yaml` from `~/Library/Application Support/DevFlow/` or the directory set by `DEVFLOW_DATA_DIR`. Settings shows the active path and reloads the file after edits. Phase 2 adds optional project and Git directories and launcher mappings without changing the schema version. Treat executable definitions as trusted user input.
 
 A lock limits each application data directory to one instance, so startup recovery cannot interrupt another instance's history. SQLite stores run metadata such as target, timestamps, state, exit information, and a redacted diagnostic where appropriate. Phase 1 keeps live output in bounded memory and persists run metadata. A future requirement to retain output needs a size and retention policy. Record a run before launching and store its terminal outcome atomically. On startup, recover previously active entries as interrupted and report any uncertainty about external work. Start with the Python standard library's SQLite support and add schema migrations as the persisted model changes.
 
@@ -35,13 +35,21 @@ Store credentials in macOS Keychain through a credential adapter when a phase fi
 - Determine destructive behavior in the application and provider contracts, including the resolved command and options where applicable. Require confirmation tied to the action and target before execution, and prompt again if details change. Apply this to workflows as well as manual actions. Reject volume removal from default restart actions. Treat arbitrary user-supplied scripts as trusted code whose side effects need to be understood before they are configured.
 - Verify SSH connections against trusted host keys and reject unknown or changed keys. For MySQL, require a least-privilege read-only database account, disable multi-statement execution, and use parameter binding for values. Validate table and column identifiers against metadata and quote them through the driver or dialect. Bound preview result sizes and timeouts. Keep record editing in TablePlus.
 
+## Desktop lifecycle and developer tools
+
+The desktop controller owns the active selection and gives the main window and native menu bar the same reference to the current run. A run captures its target at launch. Selection changes update the dashboard and menu bar while cancellation still acts on the captured run. The UI presents one run at a time. The sync service keeps its per-target duplicate guard and the SQLite history remains the source of completed outcomes.
+
+Closing the main window hides it when the menu bar is available. The tray uses a monochrome Qt mask icon and a native menu. Explicit quit and close without a tray both wait for sync cancellation and history persistence before the Qt loop exits and the data-directory lock is released.
+
+The Git adapter reads porcelain v2 status with optional locks and filesystem monitor hooks disabled. The controller debounces focus and selection refreshes and discards results from older requests. The macOS launcher passes an application identifier or bundle path and optional local target via an argument list. A successful response means macOS accepted the request. Opening a document or profile is owned by the target application.
+
 ## Decisions and assumptions to validate
 
 | Before | Open decision or assumption | Evidence needed |
 | --- | --- | --- |
 | Distribution | Minimum macOS version and Intel support | The native PySide6/qasync lifecycle check passed on Apple silicon. Establish supported versions and architectures from target developer Macs and packaging tests. |
 | Phase 1 fixture, before real sync adoption | Existing script invocation, output, concurrency, and cancellation | Fixture proves DevFlow's contract. Validate the real script's interpreter, working directory, inputs, exit semantics, and child processes before enabling it. Per-file tracking depends on an output format that supports it. |
-| Phase 2 | Menu bar lifecycle and external app launch | Validate close-to-menu-bar and quit behavior, and test opening projects and database profiles with configured app links. |
+| Tool adoption | Installed PyCharm edition and TablePlus profile format | Use configurable bundle identifiers or application paths. Verify any real profile locally before offering it as a team example. |
 | Phase 3 | SSH host enrollment and authentication | Choose the trusted host-key source and enrollment flow. Validate SSH agent or configured key reference support and any required Keychain credentials. |
 | Phase 3 | Compose variant and remote paths | Validate the configured executable and project directory with synthetic targets. Support deployment-specific choices such as `docker compose` or `docker-compose` where needed. |
 | Phase 4 | MySQL connection modes and saved query storage | Determine whether direct TLS, SSH tunnelling, or both are required. Validate read-only grants and choose local storage for saved query definitions. |

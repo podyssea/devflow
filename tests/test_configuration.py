@@ -54,3 +54,15 @@ def test_invalid_configurations(
     with pytest.raises(ConfigurationError, match=message) as error:
         load(tmp_path, EXAMPLE.read_text().replace(old, new, 1))
     assert "fake-value" not in str(error.value)
+
+
+def test_phase_one_configuration_needs_no_new_fields(tmp_path: Path) -> None:
+    content = EXAMPLE.read_text()
+    start = content.index("    directory:")
+    end = content.index("    environments:", start)
+    config = load(tmp_path, content[:start] + content[end:])
+    assert config.schema_version == 1
+    assert config.projects[0].directory is None
+    assert config.projects[0].git_directory is None
+    assert config.projects[0].launchers.pycharm is None
+    assert config.projects[0].environments[0].sync_workflow == "sync-demo"

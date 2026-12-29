@@ -1,7 +1,17 @@
+from enum import StrEnum
 from pathlib import Path
 from typing import Annotated, Literal
 
-from pydantic import BaseModel, ConfigDict, Field, StringConstraints
+from pydantic import (
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    field_validator,
+    model_validator,
+)
+
+from devflow.domain.launch_arguments import validate_launch_arguments
 
 Identifier = Annotated[str, StringConstraints(pattern=r"^[a-z][a-z0-9_-]{0,63}$")]
 Name = Annotated[
@@ -43,10 +53,63 @@ class Environment(ConfigModel):
     sync_workflow: Identifier
 
 
+class LaunchKind(StrEnum):
+    PYCHARM = "pycharm"
+    TABLEPLUS = "tableplus"
+    FINDER = "finder"
+    TERMINAL = "terminal"
+
+
+class ApplicationLaunch(ConfigModel):
+    bundle_id: (
+        Annotated[
+            str, StringConstraints(pattern=r"^[A-Za-z0-9-]+(?:\.[A-Za-z0-9-]+)+$")
+        ]
+        | None
+    ) = None
+    application_path: CommandPath | None = None
+    target_path: CommandPath | None = None
+    args: tuple[CommandPart, ...] = ()
+
+    @model_validator(mode="after")
+    def validate_application(self) -> "ApplicationLaunch":
+        if self.bundle_id and self.application_path:
+            raise ValueError("Choose either bundle_id or application_path.")
+        if self.application_path and Path(self.application_path).suffix != ".app":
+            raise ValueError("application_path must point to a macOS .app bundle.")
+        return self
+
+    @field_validator("args")
+    @classmethod
+    def validate_args(cls, args: tuple[str, ...]) -> tuple[str, ...]:
+        validate_launch_arguments(args)
+        return args
+
+    @field_validator("target_path", "application_path")
+    @classmethod
+    def validate_path(cls, path: str | None) -> str | None:
+        if path is not None and "://" in path:
+            raise ValueError("Use a local filesystem path.")
+        return path
+
+
+class ProjectLaunchers(ConfigModel):
+    pycharm: ApplicationLaunch | None = None
+    tableplus: ApplicationLaunch | None = None
+    finder: ApplicationLaunch | None = None
+    terminal: ApplicationLaunch | None = None
+
+    def get(self, kind: LaunchKind) -> ApplicationLaunch | None:
+        return getattr(self, kind.value)
+
+
 class Project(ConfigModel):
     id: Identifier
     name: Name
     environments: Annotated[tuple[Environment, ...], Field(min_length=1)]
+    directory: CommandPath | None = None
+    git_directory: CommandPath | None = None
+    launchers: ProjectLaunchers = Field(default_factory=ProjectLaunchers)
 
 
 class Configuration(ConfigModel):

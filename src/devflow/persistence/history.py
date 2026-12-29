@@ -24,6 +24,9 @@ CREATE TABLE IF NOT EXISTS runs (
 CREATE UNIQUE INDEX IF NOT EXISTS one_active_run_per_target
     ON runs (project_id, environment_id) WHERE status IN ('queued', 'running');
 CREATE INDEX IF NOT EXISTS recent_runs ON runs (queued_at DESC);
+CREATE INDEX IF NOT EXISTS outcomes_by_target
+    ON runs (project_id, environment_id, queued_at DESC)
+    WHERE completed_at IS NOT NULL;
 """
 
 
@@ -112,6 +115,26 @@ class SQLiteRunHistory:
 
     async def recent(self) -> list[Run]:
         return await self._run(self._recent)
+
+    async def latest_outcomes(self) -> dict[tuple[str, str], RunStatus]:
+        def read() -> dict[tuple[str, str], RunStatus]:
+            with self._connect() as database:
+                rows = database.execute(
+                    """SELECT project_id, environment_id, status FROM (
+                       SELECT project_id, environment_id, status,
+                              ROW_NUMBER() OVER (
+                                  PARTITION BY project_id, environment_id
+                                  ORDER BY queued_at DESC, id DESC
+                              ) AS position
+                       FROM runs WHERE completed_at IS NOT NULL
+                       ) WHERE position = 1"""
+                ).fetchall()
+            return {
+                (row["project_id"], row["environment_id"]): RunStatus(row["status"])
+                for row in rows
+            }
+
+        return await self._run(read)
 
     def _recent(self) -> list[Run]:
         with self._connect() as database:

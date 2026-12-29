@@ -1,10 +1,15 @@
 import asyncio
+from collections.abc import Callable
 
+from PySide6.QtCore import QEvent
 from PySide6.QtWidgets import QApplication, QMessageBox
 from qasync import QEventLoop
 
+from devflow.application.developer_tools import DeveloperTools
 from devflow.application.sync import SyncService
+from devflow.integrations.git_status import LocalGitStatus
 from devflow.integrations.local_command import AsyncLocalCommand
+from devflow.integrations.macos_launch import MacOSLauncher
 from devflow.persistence.configuration import YamlConfiguration
 from devflow.persistence.history import SQLiteRunHistory
 from devflow.persistence.location import (
@@ -12,13 +17,25 @@ from devflow.persistence.location import (
     data_directory,
     lock_data_directory,
 )
+from devflow.presentation.controller import DesktopController
 from devflow.presentation.theme import apply_theme
+from devflow.presentation.tray import MenuBar
 from devflow.presentation.window import MainWindow
 from devflow.workflows.local_sync import LocalSyncWorkflow
 
 
+class DevFlowApplication(QApplication):
+    on_quit: Callable[[], None] | None = None
+
+    def event(self, event: QEvent) -> bool:
+        if event.type() == QEvent.Type.Quit and self.on_quit is not None:
+            self.on_quit()
+            return True
+        return super().event(event)
+
+
 def launch() -> int:
-    app = QApplication([])
+    app = DevFlowApplication([])
     app.setApplicationName("DevFlow")
     app.setQuitOnLastWindowClosed(False)
     app.styleHints().colorSchemeChanged.connect(lambda _: apply_theme(app))
@@ -32,11 +49,12 @@ def launch() -> int:
                 SQLiteRunHistory(directory / "history.sqlite3"),
                 LocalSyncWorkflow(AsyncLocalCommand()),
             )
+            tools = DeveloperTools(LocalGitStatus(), MacOSLauncher(), directory)
             loop = QEventLoop(app)
             asyncio.set_event_loop(loop)
             try:
                 with loop:
-                    loop.run_until_complete(show_window(service))
+                    loop.run_until_complete(run_desktop(app, service, tools))
             finally:
                 asyncio.set_event_loop(None)
     except DataDirectoryBusy as error:
@@ -50,8 +68,24 @@ def launch() -> int:
     return 0
 
 
-async def show_window(service: SyncService) -> None:
-    window = MainWindow(service)
-    window.show()
-    window.reload_configuration()
-    await window.closed.wait()
+async def run_desktop(
+    app: DevFlowApplication, service: SyncService, tools: DeveloperTools
+) -> None:
+    controller = DesktopController(service, tools)
+    window = MainWindow(controller)
+    tray = MenuBar(controller)
+    tray.open_requested.connect(window.restore)
+    tray.settings_requested.connect(window.open_settings)
+    tray.run_requested.connect(window.request_sync)
+    if tray.isSystemTrayAvailable():
+        tray.show()
+        window.hide_on_close = True
+    app.on_quit = controller.request_quit
+    window.restore()
+    controller.load_configuration()
+    try:
+        await controller.stopped.wait()
+    finally:
+        app.on_quit = None
+        tray.hide()
+        window.hide()

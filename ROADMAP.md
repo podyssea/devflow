@@ -25,13 +25,13 @@ Acceptance criteria
 
 ## Phase 2 · Menu bar and developer tools
 
-Expose project and environment status, quick sync, local Git status, and configurable launch actions for PyCharm and TablePlus. Reuse Qt and the application services. Use the installed Git executable for status when available.
+Expose project and environment status, quick sync and cancellation, local Git status, and configurable launch actions for PyCharm, TablePlus, Finder, and Terminal. Reuse Qt and the application services. Use the installed Git executable for status when available.
 
 Acceptance criteria
 
 - The menu bar reflects the selected environment and active run state. Starting a sync there uses the same service and history as starting it from the dashboard.
-- The main window reopens from the menu bar, and quitting the app handles active work according to the agreed lifecycle behavior.
-- For synthetic repositories, the app reports clean, dirty, and unavailable Git status. Configured launch actions open the selected project or database profile on a test Mac and give actionable feedback when an app or launch configuration is unavailable.
+- The main window can be hidden and restored from the menu bar while a run continues. Explicit quit cancels and waits for cleanup. Changing selection preserves the original run target and cancellation action.
+- For synthetic repositories, the app reports clean, dirty, and unavailable Git status. Configured launch actions submit local open requests on a test Mac and give actionable feedback when an app or launch configuration is unavailable. The UI distinguishes request acceptance from the result in the target application.
 
 ## Phase 3 · SSH, containers, and logs
 
