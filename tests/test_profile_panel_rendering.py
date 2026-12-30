@@ -140,10 +140,14 @@ def test_manage_profiles_action_navigates_to_a_visibly_rendered_profile_panel(
         panel.prefer_button,
         panel.clear_prefer_button,
         panel.switch_button,
-        panel.list,
         panel.current_label,
     ):
         assert control.isVisibleTo(window), f"{control} is not visible"
+
+    # Stage E: an empty registry shows a compact explanatory state instead
+    # of a blank list - the list itself is correctly hidden, not missing.
+    assert not panel.list.isVisibleTo(window)
+    assert panel.empty_state.isVisibleTo(window)
 
     assert panel.register_button.isEnabled()
     assert "not registered" in panel.current_label.text()

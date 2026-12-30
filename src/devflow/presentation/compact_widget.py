@@ -17,9 +17,11 @@ from PySide6.QtGui import (
     QHideEvent,
     QMouseEvent,
     QMoveEvent,
+    QPainter,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
+    QApplication,
     QComboBox,
     QCompleter,
     QFrame,
@@ -27,6 +29,8 @@ from PySide6.QtWidgets import (
     QLabel,
     QPushButton,
     QSizePolicy,
+    QStyle,
+    QStyleOptionComboBox,
     QToolButton,
     QVBoxLayout,
     QWidget,
@@ -35,7 +39,12 @@ from PySide6.QtWidgets import (
 from devflow.domain.configuration import LaunchKind
 from devflow.domain.remote import ContainerAction, OperationStatus
 from devflow.persistence.widget_state import WidgetMode, WidgetState, save_widget_state
-from devflow.presentation.components import divider, label
+from devflow.presentation.components import (
+    divider,
+    label,
+    run_status_role,
+    set_status_pill,
+)
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import LAUNCH_LABELS
 from devflow.presentation.icons import chevron_icon, expand_icon, pin_icon
@@ -48,6 +57,7 @@ from devflow.presentation.remote_pages import (
     open_management_url,
 )
 from devflow.presentation.sync_dialog import SyncConfirmation
+from devflow.presentation.theme import current_colors
 
 EXPANDED_WIDTH = 352
 EXPANDED_HEIGHT = 452
@@ -91,6 +101,14 @@ def _elide(target: QLabel, text: str, width: int) -> None:
     metrics = QFontMetrics(target.font())
     target.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, width))
     target.setToolTip(text)
+
+
+def _icon_color() -> str:
+    """The current theme's muted color, so chrome/combo-box icons painted
+    outside the stylesheet track light/dark appearance instead of a color
+    frozen at construction time."""
+    app = QApplication.instance()
+    return current_colors(app).muted if app is not None else "#8a97ab"
 
 
 class _DragHeader(QFrame):
@@ -143,6 +161,27 @@ class _SearchableComboBox(QComboBox):
             self.showPopup()
         return super().eventFilter(watched, event)
 
+    def paintEvent(self, event) -> None:
+        # theme.py zeroes out the native ::down-arrow so this is the only
+        # thing drawn in the arrow area - a purely cosmetic overlay (never
+        # interactive region), so it cannot interfere with the click-to-open
+        # behavior above, popup browsing, search, or keyboard navigation.
+        super().paintEvent(event)
+        option = QStyleOptionComboBox()
+        self.initStyleOption(option)
+        arrow_rect = self.style().subControlRect(
+            QStyle.ComplexControl.CC_ComboBox,
+            option,
+            QStyle.SubControl.SC_ComboBoxArrow,
+            self,
+        )
+        size = 12
+        target = QRect(0, 0, size, size)
+        target.moveCenter(arrow_rect.center())
+        pixmap = chevron_icon(_icon_color(), up=False).pixmap(size, size)
+        painter = QPainter(self)
+        painter.drawPixmap(target, pixmap)
+
 
 class CompactWidget(QWidget):
     open_requested = Signal()
@@ -188,6 +227,8 @@ class CompactWidget(QWidget):
         app = QGuiApplication.instance()
         if app is not None:
             app.applicationStateChanged.connect(self._on_application_state_changed)
+        style_hints = QGuiApplication.styleHints()
+        style_hints.colorSchemeChanged.connect(self._refresh_icon_colors)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -211,7 +252,15 @@ class CompactWidget(QWidget):
         body = QVBoxLayout()
         body.setContentsMargins(14, 10, 14, 8)
         body.setSpacing(9)
-        expanded_layout.addLayout(body)
+        # `body`'s own stretch (passed to addLayout below) absorbs any gap
+        # between its natural content height and the space available in
+        # this fixed-size widget, so the footer always sits at the same
+        # position regardless of which sections are present. The matching
+        # stretches at the top and bottom of `body` itself then split that
+        # same gap evenly above and below the content, instead of leaving
+        # it as one dead area in a single spot - redistributing unused
+        # space rather than just relocating it.
+        body.addStretch(1)
         body.addLayout(self._build_client_section())
         body.addWidget(divider())
         body.addLayout(self._build_tools_section())
@@ -220,6 +269,8 @@ class CompactWidget(QWidget):
         if controller.remote is not None:
             body.addWidget(divider())
             body.addLayout(self._build_remote_section())
+        body.addStretch(1)
+        expanded_layout.addLayout(body, 1)
         expanded_layout.addWidget(divider())
         expanded_layout.addLayout(self._build_footer())
         root.addWidget(self._expanded_container)
@@ -257,6 +308,17 @@ class CompactWidget(QWidget):
         button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
         return button
 
+    def _refresh_icon_colors(self) -> None:
+        """Regenerates the header icons for the current light/dark
+        appearance - `theme.apply_theme` is driven by the same
+        `colorSchemeChanged` signal, so this keeps icon color in lockstep
+        with the stylesheet instead of freezing whatever was current when
+        the widget was constructed."""
+        color = _icon_color()
+        self.pin_button.setIcon(pin_icon(color))
+        self.expand_button.setIcon(expand_icon(color))
+        self.mode_button.setIcon(chevron_icon(color, up=(self._mode == "expanded")))
+
     def _build_header(self) -> QWidget:
         header = _DragHeader(self)
         header.setObjectName("widgetHeader")
@@ -266,20 +328,20 @@ class CompactWidget(QWidget):
         layout.setSpacing(2)
         layout.addWidget(label("DevFlow", name="widgetBrand"))
         layout.addStretch()
-        colors_muted = "#8a97ab"
+        icon_color = _icon_color()
         self.pin_button = self._icon_button(
-            pin_icon(colors_muted),
+            pin_icon(icon_color),
             "Pinned: Keep widget expanded.",
             checkable=True,
         )
         self.pin_button.setChecked(True)  # default to pinned expanded
         self.pin_button.toggled.connect(self._toggle_pin)
         self.mode_button = self._icon_button(
-            chevron_icon(colors_muted, up=True), "Collapse"
+            chevron_icon(icon_color, up=True), "Collapse"
         )
         self.mode_button.clicked.connect(self._toggle_mode)
         self.expand_button = self._icon_button(
-            expand_icon(colors_muted), "Open full application"
+            expand_icon(icon_color), "Open full application"
         )
         self.expand_button.clicked.connect(self.open_requested.emit)
         for button in (self.pin_button, self.mode_button, self.expand_button):
@@ -379,7 +441,7 @@ class CompactWidget(QWidget):
         self.sync_button.clicked.connect(self._request_sync)
         self.sync_status_label = label("Ready", name="status")
         actions.addWidget(self.sync_button, 1)
-        actions.addWidget(self.sync_status_label)
+        actions.addWidget(self.sync_status_label, 0, Qt.AlignmentFlag.AlignVCenter)
         section.addLayout(actions)
         self.sync_detail_label = label("", role="muted")
         section.addWidget(self.sync_detail_label)
@@ -397,6 +459,11 @@ class CompactWidget(QWidget):
     def _build_remote_section(self) -> QVBoxLayout:
         section = QVBoxLayout()
         section.setSpacing(4)
+        # The only section whose controls (Start/Stop/Restart) aren't
+        # self-explanatory from their own text the way "Run sync" or the
+        # client selector are - a one-word eyebrow disambiguates what they
+        # act on without adding a heading to every section.
+        section.addWidget(label("REMOTE", name="widgetSectionLabel"))
         self.remote_status_label = label("")
         section.addWidget(self.remote_status_label)
         self.remote_detail_label = label("", role="muted")
@@ -504,7 +571,10 @@ class CompactWidget(QWidget):
         controller = self._controller
         self.sync_button.setText("Cancel sync" if controller.can_cancel else "Run sync")
         self.sync_button.setEnabled(controller.can_run or controller.can_cancel)
-        self.sync_status_label.setText(controller.run_status)
+        run_status = controller.run.run.status if controller.run else None
+        cancelling = bool(controller.run and controller.run.cancelling)
+        role = run_status_role(controller.run_error, run_status, cancelling)
+        set_status_pill(self.sync_status_label, controller.run_status, role)
         reason = controller.sync_reason
         outcome = controller.last_outcome
         if reason and not controller.can_run and not controller.can_cancel:
@@ -631,7 +701,7 @@ class CompactWidget(QWidget):
         self._expanded_container.setVisible(expanded)
         self._collapsed_row.setVisible(not expanded)
         self._collapsed_divider.setVisible(not expanded)
-        self.mode_button.setIcon(chevron_icon("#8a97ab", up=expanded))
+        self.mode_button.setIcon(chevron_icon(_icon_color(), up=expanded))
         self.mode_button.setToolTip("Collapse" if expanded else "Expand")
         self.mode_button.setAccessibleName("Collapse" if expanded else "Expand")
         width, height = (
