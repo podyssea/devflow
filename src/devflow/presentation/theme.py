@@ -22,6 +22,8 @@ class Colors:
     console: str
     console_text: str
     alert: str
+    success: str
+    warning: str
 
 
 LIGHT = Colors(
@@ -37,6 +39,8 @@ LIGHT = Colors(
     "#172234",
     "#e0e9fa",
     "#9d3a29",
+    "#1d7a4c",
+    "#9a6a12",
 )
 DARK = Colors(
     "#151a22",
@@ -51,6 +55,8 @@ DARK = Colors(
     "#10161e",
     "#dce7fa",
     "#ffae98",
+    "#52b985",
+    "#dba94a",
 )
 
 
@@ -69,8 +75,27 @@ def apply_theme(app: QApplication) -> None:
         QLabel {{ color: {colors.text}; background: transparent; }}
         QLabel[role="muted"] {{ color: {colors.muted}; }}
         QLabel[role="alert"] {{ color: {colors.alert}; }}
+        QLabel[role="success"] {{ color: {colors.success}; }}
+        QLabel[role="warning"] {{ color: {colors.warning}; }}
         QLabel#pageTitle {{ font-size: 28px; font-weight: 650; }}
         QLabel#sectionTitle, QLabel#brand {{ font-size: 16px; font-weight: 650; }}
+        QWidget#widgetSurface {{
+            background: {colors.panel}; border: 1px solid {colors.border}; border-radius: 12px;
+        }}
+        QWidget#widgetHeader {{ background: transparent; }}
+        QFrame#widgetDivider {{ background: {colors.border}; max-height: 1px; min-height: 1px; border: 0; }}
+        QLabel#widgetBrand {{ font-size: 13px; font-weight: 800; }}
+        QLabel#widgetSectionLabel {{
+            font-size: 10px; font-weight: 700; letter-spacing: 1px; color: {colors.muted};
+        }}
+        QToolButton#chromeButton {{
+            color: {colors.muted}; background: transparent; border: 1px solid transparent;
+            border-radius: 6px; padding: 3px 7px;
+        }}
+        QToolButton#chromeButton:hover {{ background: {colors.background}; color: {colors.text}; }}
+        QToolButton#chromeButton:checked {{
+            background: {colors.selection}; color: {colors.accent}; border-color: {colors.selection};
+        }}
         QLabel#status {{
             background: {colors.selection}; color: {colors.text};
             font-weight: 600; padding: 5px 10px; border-radius: 6px;
@@ -100,6 +125,24 @@ def apply_theme(app: QApplication) -> None:
             placeholder-text-color: {colors.muted}; border-radius: 6px; padding: 5px 8px;
         }}
         QLineEdit:focus {{ border-color: {colors.accent}; }}
+        QComboBox {{
+            color: {colors.text}; background: {colors.panel}; border: 1px solid {colors.border};
+            border-radius: 6px; padding: 4px 8px;
+        }}
+        QComboBox:focus {{ border-color: {colors.accent}; }}
+        QComboBox::drop-down {{ border: 0; width: 20px; }}
+        QComboBox QAbstractItemView {{
+            background: {colors.panel}; color: {colors.text}; border: 1px solid {colors.border};
+            selection-background-color: {colors.selection}; selection-color: {colors.text};
+            outline: 0;
+        }}
+        QPushButton#compactButton {{ padding: 4px 8px; font-size: 11.5px; }}
+        QPushButton#linkButton {{
+            background: transparent; border: 0; color: {colors.accent};
+            font-weight: 600; padding: 2px 4px;
+        }}
+        QPushButton#linkButton:hover:enabled {{ color: {colors.accent_hover}; }}
+        QPushButton#linkButton:disabled {{ color: {colors.muted}; }}
         QPlainTextEdit#console {{
             color: {colors.console_text}; background: {colors.console};
             border: 0; border-radius: 6px; padding: 10px;

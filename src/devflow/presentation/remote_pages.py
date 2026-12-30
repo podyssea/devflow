@@ -1,4 +1,4 @@
-from PySide6.QtCore import QSignalBlocker, Qt, QUrl
+from PySide6.QtCore import QSignalBlocker, QUrl
 from PySide6.QtGui import (
     QColor,
     QDesktopServices,
@@ -13,7 +13,6 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QHeaderView,
     QLineEdit,
-    QMessageBox,
     QPlainTextEdit,
     QPushButton,
     QTableWidget,
@@ -22,10 +21,24 @@ from PySide6.QtWidgets import (
     QWidget,
 )
 
-from devflow.application.remote import Mutation
 from devflow.domain.remote import ConnectionState, ContainerAction, OperationStatus
 from devflow.presentation.components import label, page, panel
 from devflow.presentation.remote_controller import RemoteController
+from devflow.presentation.remote_dialogs import (
+    RemoteActionDialogs,
+    acknowledge_text,
+    project_restart_text,
+    remove_volumes_text,
+    service_action_text,
+)
+
+
+def open_management_url(remote: RemoteController) -> None:
+    if remote.management_url and not QDesktopServices.openUrl(
+        QUrl(remote.management_url)
+    ):
+        remote.message = "Could not open the configured management URL."
+        remote.changed.emit()
 
 
 def container_action_reason(remote: RemoteController) -> str:
@@ -66,7 +79,7 @@ class ContainersPage(QWidget):
     def __init__(self, remote: RemoteController) -> None:
         super().__init__()
         self.remote = remote
-        self._dialog: QMessageBox | None = None
+        self._dialogs = RemoteActionDialogs()
         self._rendered = None
         content = wrap_page(self, "Containers")
         card, body = panel()
@@ -169,11 +182,7 @@ class ContainersPage(QWidget):
         return item.text() if item is not None and self.table.selectedItems() else None
 
     def _open_management(self) -> None:
-        if self.remote.management_url and not QDesktopServices.openUrl(
-            QUrl(self.remote.management_url)
-        ):
-            self.remote.message = "Could not open the configured management URL."
-            self.remote.changed.emit()
+        open_management_url(self.remote)
 
     def _request(self, action: ContainerAction, *, service: bool = False) -> None:
         name = self._selected_service() if service else None
@@ -183,114 +192,43 @@ class ContainersPage(QWidget):
         if mutation is None:
             return
         if action is ContainerAction.RESTART_PROJECT:
-            self._confirm_project_restart(mutation)
+            text, details = project_restart_text(mutation)
+            self._dialogs.confirm(
+                self,
+                "Restart Compose project?",
+                text,
+                lambda: self.remote.start(mutation, confirmed=True),
+                details=details,
+                confirm_label="Restart project",
+            )
             return
         if name is not None:
-            self._confirm(
+            self._dialogs.confirm(
+                self,
                 f"{action.value} Compose service {name}?",
-                f"{mutation.target.description}\n\n"
-                f"This action applies to the {name} service and its replicas.",
+                service_action_text(mutation, name),
                 lambda: self.remote.start(mutation),
             )
             return
         if action is not ContainerAction.REMOVE_VOLUMES:
             self.remote.start(mutation)
             return
-        target = mutation.target
-        self._confirm(
+        self._dialogs.confirm(
+            self,
             "Remove Compose project volumes?",
-            f"{target.description}\n\nThis may permanently erase database and application data.",
+            remove_volumes_text(mutation),
             lambda: self.remote.start(mutation, confirmed=True),
-        )
-
-    def _confirm_project_restart(self, mutation: Mutation) -> None:
-        target = mutation.target
-        inventory = mutation.restart_inventory
-        assert target.compose is not None and inventory is not None
-        rows = [
-            f"{item.name} · {item.service} · {item.state}"
-            + (f" · {item.health}" if item.health else "")
-            for item in inventory.instances
-        ]
-        preview = "\n".join(rows[:5]) if rows else "No container instances observed."
-        if len(rows) > 5:
-            preview += f"\n{len(rows) - 5} more in Show Details."
-        services = ", ".join(inventory.services[:6]) or "None observed"
-        if len(inventory.services) > 6:
-            services += f" + {len(inventory.services) - 6} more in Show Details"
-        details = "\n".join(
-            [
-                "Affected services",
-                *inventory.services,
-                "",
-                "Observed container instances",
-                *rows,
-            ]
-        )
-        self._confirm(
-            "Restart Compose project?",
-            f"Environment: {target.label}\n"
-            f"SSH endpoint: {target.endpoint}\n"
-            f"Compose project: {target.compose.project_name}\n\n"
-            f"Affected services: {services}\n"
-            f"Observed container instances ({len(rows)}):\n{preview}\n\n"
-            "Existing stopped containers may be started. Restart uses the existing "
-            "containers and images. Some Compose configuration changes require recreation.",
-            lambda: self.remote.start(mutation, confirmed=True),
-            details=details if len(rows) > 5 or len(inventory.services) > 6 else "",
-            confirm_label="Restart project",
         )
 
     def _acknowledge(self) -> None:
         receipt = self.remote.prepare_acknowledgement()
         if receipt is not None:
-            self._confirm(
+            self._dialogs.confirm(
+                self,
                 "Acknowledge unknown outcome?",
-                f"{receipt.target.description}\nOperation {receipt.operation_id}\n\n"
-                "A fresh observation cannot establish whether the original command completed or is still running. "
-                "Independently verify that the command has ended before acknowledging. "
-                "The operation history will retain the unknown outcome.",
+                acknowledge_text(receipt),
                 lambda: self.remote.acknowledge(receipt),
             )
-
-    def _confirm(
-        self,
-        title: str,
-        text: str,
-        action,
-        *,
-        details: str = "",
-        confirm_label: str = "",
-    ) -> None:
-        if self._dialog:
-            return
-        dialog = QMessageBox(self)
-        self._dialog = dialog
-        dialog.setWindowTitle(title)
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        if confirm_label:
-            dialog.setText(title)
-            dialog.setInformativeText(text)
-        else:
-            dialog.setText(text)
-        dialog.setStandardButtons(
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        if confirm_label:
-            dialog.button(QMessageBox.StandardButton.Yes).setText(confirm_label)
-            dialog.button(QMessageBox.StandardButton.No).setText("Cancel")
-        if details:
-            dialog.setDetailedText(details)
-        dialog.setDefaultButton(QMessageBox.StandardButton.No)
-
-        def finished(result: int) -> None:
-            self._dialog = None
-            if result == QMessageBox.StandardButton.Yes:
-                action()
-            dialog.deleteLater()
-
-        dialog.finished.connect(finished)
-        dialog.open()
 
     def update_view(self) -> None:
         remote = self.remote

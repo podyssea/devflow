@@ -1,4 +1,4 @@
-from PySide6.QtCore import QEvent, Qt
+from PySide6.QtCore import QEvent
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
     QFrame,
@@ -6,7 +6,6 @@ from PySide6.QtWidgets import (
     QListWidget,
     QListWidgetItem,
     QMainWindow,
-    QMessageBox,
     QPushButton,
     QStackedWidget,
     QStyle,
@@ -20,6 +19,7 @@ from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import Dashboard
 from devflow.presentation.pages import HistoryPage, SettingsPage
 from devflow.presentation.remote_pages import ContainersPage, LogsPage, operation_text
+from devflow.presentation.sync_dialog import SyncConfirmation
 
 
 class MainWindow(QMainWindow):
@@ -27,7 +27,7 @@ class MainWindow(QMainWindow):
         super().__init__()
         self._controller = controller
         self.hide_on_close = False
-        self._confirmation: QMessageBox | None = None
+        self._sync_confirmation = SyncConfirmation()
         self.setWindowTitle("DevFlow")
         self.resize(984, 720)
         self.setMinimumSize(780, 570)
@@ -132,35 +132,27 @@ class MainWindow(QMainWindow):
         self.navigation.setCurrentRow(self._pages.indexOf(self.settings))
         self.restore()
 
-    def request_sync(self) -> None:
-        target = self._controller.sync_target()
-        if target is None or self._confirmation is not None:
-            return
-        if not target.workflow.destructive:
-            self._controller.start_sync(target)
-            return
-
+    def open_history(self) -> None:
+        self.navigation.setCurrentRow(self._pages.indexOf(self.history))
         self.restore()
-        dialog = QMessageBox(self)
-        self._confirmation = dialog
-        dialog.setWindowTitle("Confirm destructive sync")
-        dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(
-            f"Run {target.workflow.name} for {self._controller.target_label}?"
-        )
-        dialog.setStandardButtons(
-            QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
-        )
-        dialog.setDefaultButton(QMessageBox.StandardButton.No)
 
-        def finish(result: int) -> None:
-            self._confirmation = None
-            if result == QMessageBox.StandardButton.Yes:
-                self._controller.start_sync(target, confirmed=True)
-            dialog.deleteLater()
+    def open_containers(self) -> None:
+        if self._controller.remote is not None:
+            self.navigation.setCurrentRow(self._pages.indexOf(self.containers))
+            self.restore()
 
-        dialog.finished.connect(finish)
-        dialog.open()
+    def open_logs(self) -> None:
+        if self._controller.remote is not None:
+            self.navigation.setCurrentRow(self._pages.indexOf(self.logs))
+            self.restore()
+
+    def request_sync(self) -> None:
+        if self._sync_confirmation.active:
+            return
+        target = self._controller.sync_target()
+        if target is not None and target.workflow.destructive:
+            self.restore()
+        self._sync_confirmation.request(self._controller, self)
 
     def _show_selection(self) -> None:
         self.dashboard.show_selection(self._controller)

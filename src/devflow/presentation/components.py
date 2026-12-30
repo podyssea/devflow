@@ -40,3 +40,11 @@ def panel() -> tuple[QFrame, QVBoxLayout]:
     )
     layout.setSpacing(12)
     return widget, layout
+
+
+def divider() -> QFrame:
+    line = QFrame()
+    line.setObjectName("widgetDivider")
+    line.setFrameShape(QFrame.Shape.HLine)
+    line.setFixedHeight(1)
+    return line

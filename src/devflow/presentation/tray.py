@@ -1,4 +1,4 @@
-from PySide6.QtCore import Signal
+from PySide6.QtCore import QSignalBlocker, Signal
 from PySide6.QtGui import QAction
 from PySide6.QtWidgets import QMenu, QSystemTrayIcon
 
@@ -12,6 +12,8 @@ class MenuBar(QSystemTrayIcon):
     open_requested = Signal()
     settings_requested = Signal()
     run_requested = Signal()
+    widget_toggled = Signal(bool)
+    widget_restore_requested = Signal()
 
     def __init__(self, controller: DesktopController) -> None:
         super().__init__(menu_bar_icon(), controller)
@@ -36,6 +38,9 @@ class MenuBar(QSystemTrayIcon):
             )
             self.launch_actions[kind] = action
         self._menu.addSeparator()
+        self.widget_action = self._menu.addAction("Show Compact Widget")
+        self.widget_action.setCheckable(True)
+        self.widget_action.toggled.connect(self.widget_toggled.emit)
         self.open_action = self._menu.addAction(
             "Open DevFlow Window", self.open_requested.emit
         )
@@ -55,8 +60,15 @@ class MenuBar(QSystemTrayIcon):
         self.refresh()
 
     def _on_activated(self, reason: QSystemTrayIcon.ActivationReason) -> None:
+        # DEV-015: the tray icon restores the widget (the primary interface),
+        # not the full application window — that stays behind the explicit
+        # "Open DevFlow Window" action.
         if reason == QSystemTrayIcon.ActivationReason.Trigger:
-            self.open_requested.emit()
+            self.widget_restore_requested.emit()
+
+    def set_widget_visible(self, visible: bool) -> None:
+        with QSignalBlocker(self.widget_action):
+            self.widget_action.setChecked(visible)
 
     def refresh(self) -> None:
         controller = self._controller
