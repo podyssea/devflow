@@ -22,7 +22,14 @@ from PySide6.QtWidgets import (
 )
 
 from devflow.domain.remote import ConnectionState, ContainerAction, OperationStatus
-from devflow.presentation.components import label, page, panel
+from devflow.presentation.components import (
+    connection_status,
+    label,
+    page,
+    panel,
+    set_status_pill,
+    status_pill,
+)
 from devflow.presentation.remote_controller import RemoteController
 from devflow.presentation.remote_dialogs import (
     RemoteActionDialogs,
@@ -83,11 +90,16 @@ class ContainersPage(QWidget):
         self._rendered = None
         content = wrap_page(self, "Containers")
         card, body = panel()
+        header = QHBoxLayout()
         self.target = label("", name="sectionTitle", wrap=True)
+        self.state_pill = status_pill()
+        header.addWidget(self.target, 1)
+        header.addWidget(self.state_pill)
+        body.addLayout(header)
         self.summary = label("", role="muted", wrap=True)
         self.message = label("", role="alert", wrap=True)
         self.message.hide()
-        for widget in (self.target, self.summary, self.message):
+        for widget in (self.summary, self.message):
             body.addWidget(widget)
 
         actions = QHBoxLayout()
@@ -242,6 +254,11 @@ class ContainersPage(QWidget):
         self.target.setText(
             target.description if target else "No SSH target configured"
         )
+        if target is None:
+            set_status_pill(self.state_pill, "Not configured", "muted")
+        else:
+            role, text = connection_status(state, freshness)
+            set_status_pill(self.state_pill, text, role)
         if snapshot:
             running = {
                 item.service for item in snapshot.instances if item.state == "running"
@@ -384,8 +401,12 @@ class LogsPage(QWidget):
         self._traces = ()
         content = wrap_page(self, "Logs")
         card, body = panel()
+        header = QHBoxLayout()
         self.target = label("", name="sectionTitle", wrap=True)
-        body.addWidget(self.target)
+        self.state_pill = status_pill()
+        header.addWidget(self.target, 1)
+        header.addWidget(self.state_pill)
+        body.addLayout(header)
         tools = QHBoxLayout()
         self.services = QComboBox()
         self.services.setAccessibleName("Compose log scope")
@@ -469,6 +490,12 @@ class LogsPage(QWidget):
         self.target.setText(
             remote.target.description if remote.target else "No SSH target configured"
         )
+        if remote.target is None:
+            set_status_pill(self.state_pill, "Not configured", "muted")
+        else:
+            freshness = remote.service.freshness(remote.target)
+            role, text = connection_status(remote.state, freshness)
+            set_status_pill(self.state_pill, text, role)
         snapshot = remote.service.snapshots.get(remote.target)
         services = snapshot.services if snapshot else ()
         if self._services != services or (

@@ -11,7 +11,14 @@ from PySide6.QtWidgets import (
 
 from devflow.application.sync import ActiveRun
 from devflow.domain.configuration import LaunchKind
-from devflow.presentation.components import label, page, panel
+from devflow.presentation.components import (
+    label,
+    page,
+    panel,
+    run_status_role,
+    set_status_pill,
+    status_pill,
+)
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.remote_controller import RemoteController
 
@@ -72,7 +79,7 @@ class Dashboard(QWidget):
 
         status_row = QHBoxLayout()
         self.last_sync = label("Last sync: —", role="muted", wrap=True)
-        self.status = label("Ready", name="status")
+        self.status = status_pill("Ready")
         self.status.setAccessibleName("Current run status")
         status_row.addWidget(self.last_sync, 1)
         status_row.addWidget(self.status)
@@ -217,7 +224,10 @@ class Dashboard(QWidget):
         self.run_button.setEnabled(controller.can_run)
         self.cancel_button.setEnabled(controller.can_cancel)
         self.git_refresh.setEnabled(controller.can_select)
-        self.status.setText(controller.run_status)
+        run_status = controller.run.run.status if controller.run else None
+        cancelling = bool(controller.run and controller.run.cancelling)
+        role = run_status_role(controller.run_error, run_status, cancelling)
+        set_status_pill(self.status, controller.run_status, role)
         outcome = controller.last_outcome
         self.last_sync.setText(
             f"Last sync: {outcome.value.title() if outcome else '—'}"
