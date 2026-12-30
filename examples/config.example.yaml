@@ -27,6 +27,7 @@ projects:
 workflows:
   - id: sync-demo
     name: Simulate sync
+    active: true
     step:
       type: local_command
       command:
@@ -35,6 +36,7 @@ workflows:
         timeout_seconds: 10
   - id: sync-failure
     name: Simulate failure
+    active: true
     step:
       type: local_command
       command:
@@ -43,6 +45,7 @@ workflows:
         timeout_seconds: 10
   - id: sync-timeout
     name: Simulate timeout
+    active: true
     step:
       type: local_command
       command:
@@ -51,6 +54,7 @@ workflows:
         timeout_seconds: 1
   - id: sync-cancellation
     name: Simulate a cancellable sync
+    active: true
     step:
       type: local_command
       command:

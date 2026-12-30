@@ -91,8 +91,22 @@ def make_controller(
       - id: second-env
         name: Second environment
         sync_workflow: sync-demo
+  - id: inactive-client
+    name: Inactive client
+    directory: ./inactive-project
+    environments:
+      - id: inactive-env
+        name: Inactive environment
+        sync_workflow: sync-inactive
 
-workflows:""",
+workflows:
+  - id: sync-inactive
+    name: Not yet activated
+    step:
+      type: local_command
+      command:
+        executable: /bin/sh
+        args: [./sync_fixture.sh, success]""",
     )
     config.write_text(contents)
     sync = SyncService(
@@ -236,6 +250,65 @@ def test_dashboard_explains_unavailable_launchers_and_sync(
         window.dashboard.show_controls(controller)
         assert not window.dashboard.run_reason.isVisible()
         assert window.dashboard.run_button.isEnabled()
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_inactive_workflow_is_unavailable_with_an_accurate_reason(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand(), DeferredGit())
+        window = MainWindow(controller)
+        window.show()
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        controller.select_project("inactive-client")
+        window.dashboard.show_controls(controller)
+        assert not controller.can_run
+        assert controller.sync_reason == "Sync is not yet activated for this workflow."
+        assert window.dashboard.run_reason.isVisible()
+        assert window.dashboard.run_reason.text() == controller.sync_reason
+        assert not window.dashboard.run_button.isEnabled()
+
+        # A click cannot dispatch anything: there is no sync target to start.
+        assert controller.sync_target() is None
+        window.request_sync()
+        assert controller.run is None
+
+        # The active client is unaffected.
+        controller.select_project("studio")
+        window.dashboard.show_controls(controller)
+        assert controller.can_run and controller.sync_reason == ""
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_switching_to_an_inactive_client_blocks_a_previously_captured_sync_target(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        command = ControlledCommand()
+        controller = make_controller(tmp_path, command, DeferredGit())
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        # Capture a valid target while the active client is selected, as the
+        # UI does between opening a confirmation dialog and the user's reply.
+        captured = controller.sync_target()
+        assert captured is not None
+
+        controller.select_project("inactive-client")
+        controller.start_sync(captured)
+        assert controller.run is None
+        assert command.targets == []
 
         controller.request_quit()
         await asyncio.wait_for(controller.stopped.wait(), 2)

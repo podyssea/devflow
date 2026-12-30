@@ -72,6 +72,20 @@ def test_application_launch_enabled_defaults_true_and_rejects_non_bool(
         load(tmp_path, content.replace("enabled: false", "enabled: not-a-bool"))
 
 
+def test_workflow_active_defaults_false_and_rejects_non_bool(tmp_path: Path) -> None:
+    content = EXAMPLE.read_text().replace("    active: true\n", "", 1)
+    config = load(tmp_path, content)
+    # The first workflow had its `active: true` line stripped above; a
+    # configuration written before this field existed loads the same way.
+    assert config.workflows[0].active is False
+    assert config.workflows[1].active is True
+    with pytest.raises(ConfigurationError, match="active"):
+        load(
+            tmp_path,
+            content.replace("    active: true\n", "    active: not-a-bool\n", 1),
+        )
+
+
 def test_phase_one_configuration_needs_no_new_fields(tmp_path: Path) -> None:
     content = EXAMPLE.read_text()
     start = content.index("    directory:")

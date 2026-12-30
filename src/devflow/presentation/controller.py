@@ -5,7 +5,13 @@ from PySide6.QtCore import QObject, QTimer, Signal
 from devflow.application.contracts import ConfigurationError, HistoryError
 from devflow.application.developer_tools import DeveloperTools
 from devflow.application.sync import ActiveRun, SyncError, SyncService, SyncTarget
-from devflow.domain.configuration import Configuration, Environment, LaunchKind, Project
+from devflow.domain.configuration import (
+    Configuration,
+    Environment,
+    LaunchKind,
+    Project,
+    Workflow,
+)
 from devflow.domain.runs import Run, RunStatus
 from devflow.integrations.desktop_contracts import GitError, GitStatus, LaunchError
 from devflow.presentation.remote_controller import RemoteController
@@ -88,9 +94,34 @@ class DesktopController(QObject):
             and not self._load_task
         )
 
+    def _resolve_workflow(self) -> Workflow | None:
+        """Look up the current environment's sync workflow.
+
+        A valid `Configuration` always resolves this reference (enforced at
+        load time), so `None` here means something has gone wrong with the
+        selection state itself, not a normal unconfigured/inactive case.
+        """
+        if not (self.config and self.project and self.environment):
+            return None
+        return next(
+            (
+                item
+                for item in self.config.workflows
+                if item.id == self.environment.sync_workflow
+            ),
+            None,
+        )
+
     @property
     def can_run(self) -> bool:
-        return self.can_select and self._history_ready and self._run_task is None
+        workflow = self._resolve_workflow()
+        return bool(
+            self.can_select
+            and self._history_ready
+            and self._run_task is None
+            and workflow is not None
+            and workflow.active
+        )
 
     @property
     def sync_reason(self) -> str:
@@ -103,6 +134,14 @@ class DesktopController(QObject):
             return "Select a project and environment."
         if not self._history_ready:
             return "Loading run history…"
+        workflow = self._resolve_workflow()
+        if workflow is None:
+            return (
+                "The configured sync workflow could not be found. "
+                "Check the environment's sync_workflow reference."
+            )
+        if not workflow.active:
+            return "Sync is not yet activated for this workflow."
         if self._run_task is not None:
             return "A sync is already running for this client."
         return ""

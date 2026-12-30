@@ -93,6 +93,8 @@ class SyncService:
             raise SyncError(
                 "The workflow changed. Review the current selection and try again."
             )
+        if not target.workflow.active:
+            raise SyncError("This workflow is not activated and cannot be run.")
         if target.workflow.destructive and not confirmed:
             raise SyncError(
                 "Confirm the destructive action before running this workflow."

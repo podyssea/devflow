@@ -51,6 +51,7 @@ class Workflow(ConfigModel):
     name: Name
     step: WorkflowStep
     destructive: Annotated[bool, Field(strict=True)] = False
+    active: Annotated[bool, Field(strict=True)] = False
 
 
 class Environment(ConfigModel):

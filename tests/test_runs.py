@@ -150,6 +150,103 @@ def test_service_requires_confirmation_and_records_queued_cancellation(
     asyncio.run(verify())
 
 
+def test_inactive_workflow_is_rejected_without_creating_a_run_or_subprocess(
+    tmp_path: Path,
+) -> None:
+    async def verify() -> None:
+        config_path = tmp_path / "config.yaml"
+        contents = EXAMPLE.read_text().replace(
+            "name: Simulate sync\n    active: true",
+            "name: Simulate sync\n    active: false",
+            1,
+        )
+        config_path.write_text(contents)
+        history = SQLiteRunHistory(tmp_path / "history.sqlite3")
+        executor = ControlledExecutor()
+        service = SyncService(
+            YamlConfiguration(config_path), history, LocalSyncWorkflow(executor)
+        )
+        await service.initialize_history()
+        await service.load_configuration()
+        target = service.target("studio", "sandbox")
+        assert target.workflow.active is False
+
+        with pytest.raises(SyncError, match="not activated"):
+            service.start_sync(target)
+
+        # Calling the service directly (bypassing any UI layer) is rejected
+        # the same way, and nothing was ever dispatched.
+        assert not executor.running.is_set()
+        assert await service.recent_runs() == []
+
+    asyncio.run(verify())
+
+
+def test_activation_check_takes_priority_over_destructive_confirmation(
+    tmp_path: Path,
+) -> None:
+    async def verify() -> None:
+        config_path = tmp_path / "config.yaml"
+        contents = EXAMPLE.read_text().replace(
+            "name: Simulate sync\n    active: true",
+            "name: Simulate sync\n    active: false\n    destructive: true",
+            1,
+        )
+        config_path.write_text(contents)
+        history = SQLiteRunHistory(tmp_path / "history.sqlite3")
+        service = SyncService(
+            YamlConfiguration(config_path),
+            history,
+            LocalSyncWorkflow(ControlledExecutor()),
+        )
+        await service.initialize_history()
+        await service.load_configuration()
+        target = service.target("studio", "sandbox")
+
+        # Activation is independent of, and checked before, destructive
+        # confirmation: an inactive workflow is rejected even when confirmed.
+        with pytest.raises(SyncError, match="not activated"):
+            service.start_sync(target, confirmed=True)
+
+    asyncio.run(verify())
+
+
+def test_history_remains_readable_after_a_workflow_is_deactivated(
+    tmp_path: Path,
+) -> None:
+    async def verify() -> None:
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(EXAMPLE.read_text())
+        history = SQLiteRunHistory(tmp_path / "history.sqlite3")
+        executor = ControlledExecutor()
+        service = SyncService(
+            YamlConfiguration(config_path), history, LocalSyncWorkflow(executor)
+        )
+        await service.initialize_history()
+        await service.load_configuration()
+        handle = service.start_sync(service.target("studio", "sandbox"))
+        await asyncio.wait_for(executor.running.wait(), timeout=2)
+        handle.cancel()
+        await handle.wait()
+
+        config_path.write_text(
+            EXAMPLE.read_text().replace(
+                "name: Simulate sync\n    active: true",
+                "name: Simulate sync\n    active: false",
+                1,
+            )
+        )
+        await service.load_configuration()
+        with pytest.raises(SyncError, match="not activated"):
+            service.start_sync(service.target("studio", "sandbox"))
+
+        # Prior history, recorded while the workflow was active, stays intact
+        # and readable after deactivation.
+        assert len(await service.recent_runs()) == 1
+
+    asyncio.run(verify())
+
+
 def test_single_application_can_open_a_data_directory(tmp_path: Path) -> None:
     with lock_data_directory(tmp_path), pytest.raises(DataDirectoryBusy):
         with lock_data_directory(tmp_path):
