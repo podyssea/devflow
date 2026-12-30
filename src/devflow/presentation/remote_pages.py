@@ -177,6 +177,9 @@ class ContainersPage(QWidget):
         remote.changed.connect(self.update_view)
         self.update_view()
 
+    def confirmation_source(self) -> RemoteActionDialogs:
+        return self._dialogs
+
     def _selected_service(self) -> str | None:
         item = self.table.item(self.table.currentRow(), 0)
         return item.text() if item is not None and self.table.selectedItems() else None

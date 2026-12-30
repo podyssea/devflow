@@ -112,3 +112,22 @@ class YamlConfiguration:
                     )
 
         return config
+
+
+def validate_configuration_structure(path: Path) -> bool:
+    """Read-only, synchronous structural validation of a candidate DevFlow
+    configuration file - reuses the exact schema and cross-reference
+    checks `YamlConfiguration.load()` applies (supported schema version,
+    full `Configuration` model validation, unique IDs, resolved workflow
+    references), so profile registration accepts exactly the
+    configurations the app itself would actually accept - never a looser
+    or stricter ad hoc rule, and never a Boolean or out-of-range
+    `schema_version` silently treated as valid. Never resolves
+    credentials, executes workflows, connects remotely, or initialises
+    persistence - every check it reuses is pure data validation.
+    """
+    try:
+        YamlConfiguration(path)._load()
+    except ConfigurationError:
+        return False
+    return True

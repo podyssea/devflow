@@ -6,6 +6,8 @@ from devflow.domain.configuration import LaunchKind
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import LAUNCH_LABELS
 from devflow.presentation.icons import menu_bar_icon
+from devflow.presentation.profile_controller import ProfileController
+from devflow.presentation.profile_pages import confirm_and_switch
 
 
 class MenuBar(QSystemTrayIcon):
@@ -15,9 +17,14 @@ class MenuBar(QSystemTrayIcon):
     widget_toggled = Signal(bool)
     widget_restore_requested = Signal()
 
-    def __init__(self, controller: DesktopController) -> None:
+    def __init__(
+        self,
+        controller: DesktopController,
+        profiles: ProfileController | None = None,
+    ) -> None:
         super().__init__(menu_bar_icon(), controller)
         self._controller = controller
+        self._profiles = profiles
         self._menu = QMenu()
         self.target = self._menu.addAction("")
         self.status = self._menu.addAction("")
@@ -44,6 +51,15 @@ class MenuBar(QSystemTrayIcon):
         self.open_action = self._menu.addAction(
             "Open DevFlow Window", self.open_requested.emit
         )
+        if profiles is not None:
+            self._menu.addSeparator()
+            self.switch_menu = self._menu.addMenu("Switch Profile")
+            self.manage_profiles_action = self._menu.addAction(
+                "Manage Profiles…", self.settings_requested.emit
+            )
+        else:
+            self.switch_menu = None
+            self.manage_profiles_action = None
         self.settings_action = self._menu.addAction(
             "Settings…", self.settings_requested.emit
         )
@@ -56,6 +72,8 @@ class MenuBar(QSystemTrayIcon):
         controller.launch_changed.connect(self.refresh)
         if controller.remote is not None:
             controller.remote.changed.connect(self.refresh)
+        if profiles is not None:
+            profiles.changed.connect(self.refresh)
         self._menu.aboutToShow.connect(self.refresh)
         self.refresh()
 
@@ -92,3 +110,30 @@ class MenuBar(QSystemTrayIcon):
             reason = controller.launch_reason(kind)
             action.setStatusTip(reason)
             action.setToolTip(reason)
+        if self.switch_menu is not None and self._profiles is not None:
+            self._refresh_switch_menu()
+
+    def _refresh_switch_menu(self) -> None:
+        profiles = self._profiles
+        menu = self.switch_menu
+        menu.clear()
+        blockers = profiles.switch_blockers()
+        others = [
+            entry
+            for entry in profiles.registry.profiles
+            if entry.data_directory != profiles.current_directory
+        ]
+        if not others:
+            action = menu.addAction("No other profiles registered")
+            action.setEnabled(False)
+            return
+        for entry in others:
+            action = menu.addAction(
+                entry.display_name,
+                lambda _checked=False, entry=entry: confirm_and_switch(
+                    None, profiles, entry
+                ),
+            )
+            action.setEnabled(not blockers)
+            if blockers:
+                action.setToolTip(blockers[0])

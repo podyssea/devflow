@@ -1,4 +1,5 @@
 import asyncio
+from pathlib import Path
 
 from PySide6.QtCore import QObject, QTimer, Signal
 
@@ -26,6 +27,7 @@ class DesktopController(QObject):
     history_changed = Signal()
     git_changed = Signal()
     launch_changed = Signal()
+    profile_switch_requested = Signal()
 
     def __init__(
         self,
@@ -52,6 +54,8 @@ class DesktopController(QObject):
         self.launch_message = ""
         self.launch_error = False
         self.quitting = False
+        self.switching = False
+        self.relaunch_target: Path | None = None
         self.stopped = asyncio.Event()
         self._history_ready = False
         self._load_task: asyncio.Task[None] | None = None
@@ -82,7 +86,9 @@ class DesktopController(QObject):
 
     @property
     def can_reload(self) -> bool:
-        return not (self.quitting or self._load_task or self._run_task)
+        return not (
+            self.quitting or self.switching or self._load_task or self._run_task
+        )
 
     @property
     def can_select(self) -> bool:
@@ -91,6 +97,7 @@ class DesktopController(QObject):
             and self.project
             and self.environment
             and not self.quitting
+            and not self.switching
             and not self._load_task
         )
 
@@ -126,6 +133,8 @@ class DesktopController(QObject):
     @property
     def sync_reason(self) -> str:
         """Explain why Run sync is unavailable, or "" if it is available."""
+        if self.switching:
+            return "DevFlow is switching profiles."
         if self.quitting:
             return "DevFlow is shutting down."
         if self.config is None:
@@ -171,6 +180,16 @@ class DesktopController(QObject):
         if self.can_reload:
             self._load_task = asyncio.create_task(self._load())
             self.state_changed.emit()
+
+    async def load_configuration_and_wait(self) -> tuple[bool, str]:
+        """Like `load_configuration()`, but awaits the load's actual
+        completion and reports whether it succeeded - used by bootstrap
+        at startup, where genuine readiness (not just "dispatched") must
+        be known, unlike the UI's fire-and-forget reload action."""
+        self.load_configuration()
+        if self._load_task is not None:
+            await self._load_task
+        return (not self.message, self.message)
 
     async def _load(self) -> None:
         history_message = ""
@@ -269,7 +288,7 @@ class DesktopController(QObject):
         self.history_changed.emit()
 
     def refresh_git(self) -> None:
-        if self.quitting:
+        if self.quitting or self.switching:
             return
         self._git_generation += 1
         self.git = None
@@ -318,6 +337,8 @@ class DesktopController(QObject):
 
     def launch_reason(self, kind: LaunchKind) -> str:
         """Explain why `kind` is unavailable, or "" if it is available."""
+        if self.switching:
+            return "DevFlow is switching profiles."
         if self.quitting:
             return "DevFlow is shutting down."
         if not (self.config and self.project and self.environment):
@@ -353,6 +374,40 @@ class DesktopController(QObject):
             self.quitting = True
             self.state_changed.emit()
             asyncio.create_task(self._shutdown())
+
+    def begin_profile_switch(self, destination: Path) -> None:
+        """Enter the switching gate, but do not yet start shutdown.
+
+        Callers (ProfileController) must validate the destination and
+        check for active-operation blockers *before* calling this - once
+        called, no new sync, launch, or remote mutation can start, and
+        `profile_switch_requested` gives presentation surfaces (the
+        compact widget) a chance to flush their own local state. The
+        caller is expected to immediately recheck for blockers that may
+        have appeared in the validation window and either call
+        `confirm_profile_switch()` or `abort_profile_switch()` - nothing
+        here is irreversible yet.
+        """
+        if self.quitting or self.switching:
+            return
+        self.switching = True
+        self.relaunch_target = destination
+        self.profile_switch_requested.emit()
+        self.state_changed.emit()
+
+    def confirm_profile_switch(self) -> None:
+        """Commit to the switch begun by `begin_profile_switch`, reusing
+        the existing clean shutdown path verbatim."""
+        if self.switching and self.relaunch_target is not None:
+            asyncio.create_task(self._shutdown())
+
+    def abort_profile_switch(self) -> None:
+        """Back out of a switch begun by `begin_profile_switch` before
+        `confirm_profile_switch` - nothing has been shut down yet."""
+        if self.switching:
+            self.switching = False
+            self.relaunch_target = None
+            self.state_changed.emit()
 
     async def _shutdown(self) -> None:
         self._git_timer.stop()

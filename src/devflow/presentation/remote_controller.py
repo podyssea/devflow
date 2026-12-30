@@ -30,6 +30,10 @@ class RemoteController(QObject):
         self.log_service: str | None = None
         self.log: LogSubscription | None = None
         self.closing = False
+        # Set by ProfileController once a profile switch has begun (and
+        # recheck-cleared if it has to back out) - blocks new mutations
+        # from this point on, same as `closing` does once shutdown starts.
+        self.switching = False
         self._tasks: set[asyncio.Task[None]] = set()
         self._reads: dict[RemoteTarget, asyncio.Task[None]] = {}
         self._monitor: set[RemoteTarget] = set()
@@ -182,7 +186,7 @@ class RemoteController(QObject):
         self.changed.emit()
 
     def prepare(self, action: ContainerAction, service: str | None) -> Mutation | None:
-        if self.target and not self.closing:
+        if self.target and not self.closing and not self.switching:
             try:
                 return self.service.prepare(self.target, action, service)
             except RemoteError as error:
@@ -191,7 +195,7 @@ class RemoteController(QObject):
         return None
 
     def start(self, mutation: Mutation, *, confirmed: bool = False) -> None:
-        if self.closing or self.target != mutation.target:
+        if self.closing or self.switching or self.target != mutation.target:
             return
         try:
             token = None
@@ -222,7 +226,7 @@ class RemoteController(QObject):
         return None
 
     def acknowledge(self, receipt: Acknowledgement) -> None:
-        if self.closing or self.target != receipt.target:
+        if self.closing or self.switching or self.target != receipt.target:
             return
 
         async def save() -> None:

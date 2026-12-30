@@ -13,6 +13,8 @@ from PySide6.QtWidgets import (
 
 from devflow.domain.runs import Run
 from devflow.presentation.components import label, page, panel
+from devflow.presentation.profile_controller import ProfileController
+from devflow.presentation.profile_pages import ProfilePanel
 
 
 class HistoryPage(QWidget):
@@ -104,7 +106,7 @@ class HistoryPage(QWidget):
 class SettingsPage(QWidget):
     reload_requested = Signal()
 
-    def __init__(self, path: Path) -> None:
+    def __init__(self, path: Path, profiles: ProfileController | None = None) -> None:
         super().__init__()
         root, content = page("Settings")
         outer = QVBoxLayout(self)
@@ -131,4 +133,6 @@ class SettingsPage(QWidget):
         self.reload_button.clicked.connect(self.reload_requested.emit)
         layout.addWidget(self.reload_button, alignment=Qt.AlignmentFlag.AlignLeft)
         content.addWidget(card)
+        if profiles is not None:
+            content.addWidget(ProfilePanel(profiles))
         content.addStretch()

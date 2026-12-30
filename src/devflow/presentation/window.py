@@ -18,12 +18,15 @@ from devflow.presentation.components import label
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import Dashboard
 from devflow.presentation.pages import HistoryPage, SettingsPage
+from devflow.presentation.profile_controller import ProfileController
 from devflow.presentation.remote_pages import ContainersPage, LogsPage, operation_text
 from devflow.presentation.sync_dialog import SyncConfirmation
 
 
 class MainWindow(QMainWindow):
-    def __init__(self, controller: DesktopController) -> None:
+    def __init__(
+        self, controller: DesktopController, profiles: ProfileController | None = None
+    ) -> None:
         super().__init__()
         self._controller = controller
         self.hide_on_close = False
@@ -68,7 +71,7 @@ class MainWindow(QMainWindow):
 
         self.dashboard = Dashboard()
         self.history = HistoryPage()
-        self.settings = SettingsPage(controller.sync.configuration_path)
+        self.settings = SettingsPage(controller.sync.configuration_path, profiles)
         self._pages = QStackedWidget()
         pages = [self.dashboard, self.history, self.settings]
         if controller.remote is not None:
@@ -118,8 +121,17 @@ class MainWindow(QMainWindow):
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(controller.request_quit)
 
+    def confirmation_sources(self) -> tuple[object, ...]:
+        """Confirmation-dialog owners a profile switch must check before
+        proceeding - exposed so ProfileController never reaches into this
+        window's internals directly."""
+        sources: tuple[object, ...] = (self._sync_confirmation,)
+        if self._controller.remote is not None:
+            sources += (self.containers.confirmation_source(),)
+        return sources
+
     def restore(self) -> None:
-        if self._controller.quitting:
+        if self._controller.quitting or self._controller.switching:
             return
         if self.isMinimized():
             self.showNormal()

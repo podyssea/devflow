@@ -287,6 +287,10 @@ class RemoteService:
     def active(self) -> bool:
         return bool(self._active)
 
+    @property
+    def acknowledging(self) -> bool:
+        return bool(self._acknowledging)
+
     def is_busy(self, target: RemoteTarget) -> bool:
         return any(
             operation.unresolved().conflicts_with(target)

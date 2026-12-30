@@ -418,6 +418,106 @@ def test_shutdown_waits_for_active_operation_and_log_subscription() -> None:
     asyncio.run(check())
 
 
+def test_audit_write_completes_before_operation_leaves_active_tracking() -> None:
+    """DEV-025: a mutation must not disappear from `service.active` before
+    its terminal outcome has actually been durably recorded - otherwise a
+    profile switch (or anything else) could observe "nothing active" while
+    the audit write is still in flight."""
+
+    class OrderTrackingAudit(Audit):
+        def __init__(self) -> None:
+            super().__init__()
+            self.order: list[str] = []
+            self.release = asyncio.Event()
+
+        async def record(self, values: tuple, **identity) -> None:
+            self.order.append(f"record:{values[9]}")  # status column
+            if values[9] != "Running":
+                await self.release.wait()
+            await super().record(values, **identity)
+
+    async def check() -> None:
+        transport, provider = Transport(), Provider()
+        audit = OrderTrackingAudit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+        provider.finish.set()
+        operation = service.start(service.prepare(item, ContainerAction.START, "api"))
+        await asyncio.sleep(0.05)
+        # The completion record is blocked on `audit.release` - the
+        # operation must still be reported active while that write is
+        # in flight, not already removed from tracking.
+        assert service.active
+        assert operation.id in service._active
+        audit.release.set()
+        await finish(service)
+        assert audit.order == ["record:Running", "record:Completed"]
+        assert operation.id not in service._active
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_shutdown_closes_transport_only_after_the_active_operation_is_audited() -> None:
+    """DEV-025: SSH resources must close strictly after every in-flight
+    operation's terminal audit write has completed, never concurrently
+    with or before it - otherwise a profile switch could release the
+    instance lock while a remote mutation's outcome is still unrecorded."""
+
+    class OrderTrackingAudit(Audit):
+        def __init__(self) -> None:
+            super().__init__()
+            self.order: list[str] = []
+            self.release = asyncio.Event()
+
+        async def record(self, values: tuple, **identity) -> None:
+            if values[9] != "Running":
+                self.order.append("audit-write-start")
+                await self.release.wait()
+                self.order.append("audit-write-done")
+            await super().record(values, **identity)
+
+    class OrderTrackingTransport(Transport):
+        async def shutdown(self) -> None:
+            tracking_order.append("transport-shutdown")
+            await super().shutdown()
+
+    tracking_order: list[str] = []
+
+    async def check() -> None:
+        transport = OrderTrackingTransport()
+        provider = Provider()
+        audit = OrderTrackingAudit()
+        audit.order = tracking_order
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+        service.start(service.prepare(item, ContainerAction.START, "api"))
+        await provider.started.wait()
+        provider.finish.set()
+        await asyncio.sleep(0.05)
+
+        shutdown_task = asyncio.create_task(service.shutdown())
+        await asyncio.sleep(0.05)
+        assert tracking_order == [
+            "audit-write-start"
+        ]  # blocked, transport not yet closed
+        audit.release.set()
+        await shutdown_task
+        assert tracking_order == [
+            "audit-write-start",
+            "audit-write-done",
+            "transport-shutdown",
+        ]
+
+    asyncio.run(check())
+
+
 def test_legacy_read_only_fallback_uses_qualified_containers_without_raw_inspect() -> (
     None
 ):

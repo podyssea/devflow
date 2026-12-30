@@ -704,6 +704,17 @@ class CompactWidget(QWidget):
         self.show()
         self.raise_()
 
+    def confirmation_sources(self) -> tuple[object, ...]:
+        """Confirmation-dialog owners a profile switch must check before
+        proceeding - exposed so ProfileController never reaches into this
+        widget's internals directly."""
+        return (self._sync_confirmation, self._remote_dialogs)
+
+    def flush_state(self) -> None:
+        """Persist immediately, bypassing the debounce timer - used when a
+        profile switch is about to shut this widget down."""
+        self._persist_now()
+
     def _schedule_persist(self) -> None:
         if not self._initializing:
             self._persist_timer.start()
