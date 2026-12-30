@@ -1,6 +1,15 @@
 from pathlib import Path
 
-from PySide6.QtCore import QPoint, QRect, QSignalBlocker, Qt, QTimer, Signal
+from PySide6.QtCore import (
+    QEvent,
+    QObject,
+    QPoint,
+    QRect,
+    QSignalBlocker,
+    Qt,
+    QTimer,
+    Signal,
+)
 from PySide6.QtGui import (
     QCloseEvent,
     QFontMetrics,
@@ -112,6 +121,29 @@ class _DragHeader(QFrame):
         super().mouseReleaseEvent(event)
 
 
+class _SearchableComboBox(QComboBox):
+    """An editable combo box that still behaves like a proper dropdown.
+
+    By default, Qt only opens an editable QComboBox's popup when its small
+    arrow button is clicked — clicking the text area just places a text
+    cursor. That reads as a plain text field, not a dropdown. This makes a
+    click anywhere on the field open the full, unfiltered list (exactly
+    what `showPopup()` already shows), while typing still narrows it via
+    the installed QCompleter.
+    """
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.setEditable(True)
+        self.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.lineEdit().installEventFilter(self)
+
+    def eventFilter(self, watched: QObject, event: QEvent) -> bool:
+        if watched is self.lineEdit() and event.type() == QEvent.Type.MouseButtonPress:
+            self.showPopup()
+        return super().eventFilter(watched, event)
+
+
 class CompactWidget(QWidget):
     open_requested = Signal()
     history_requested = Signal()
@@ -125,11 +157,22 @@ class CompactWidget(QWidget):
         self._state_path = state_path
         self._initializing = True
         self._mode: WidgetMode = "expanded"
+        # DEV-020: "pin" no longer controls window stacking (the widget is
+        # always on top, unconditionally, below); it now means "stay
+        # expanded while another application is active" versus "collapse
+        # automatically when the application is no longer frontmost". The
+        # pin button's checked state is the single source of truth for
+        # this — read via `self.pin_button.isChecked()`, never shadowed in
+        # a separate variable that could fall out of sync with it.
         self._sync_confirmation = SyncConfirmation()
         self._remote_dialogs = RemoteActionDialogs()
 
         self.setWindowFlag(Qt.WindowType.Tool, True)
         self.setWindowFlag(Qt.WindowType.FramelessWindowHint, True)
+        # Always on top, unconditionally — DEV-020 requires the widget to
+        # never be sent behind ordinary application windows regardless of
+        # the pin/auto-collapse preference.
+        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, True)
         # DEV-013: without this, macOS hides Qt::Tool windows whenever the
         # owning application is not the active (frontmost) application —
         # i.e. on every click elsewhere, app switch, or launched dev tool.
@@ -141,6 +184,10 @@ class CompactWidget(QWidget):
         self._persist_timer.setSingleShot(True)
         self._persist_timer.setInterval(PERSIST_DEBOUNCE_MS)
         self._persist_timer.timeout.connect(self._persist_now)
+
+        app = QGuiApplication.instance()
+        if app is not None:
+            app.applicationStateChanged.connect(self._on_application_state_changed)
 
         outer = QVBoxLayout(self)
         outer.setContentsMargins(0, 0, 0, 0)
@@ -222,9 +269,10 @@ class CompactWidget(QWidget):
         colors_muted = "#8a97ab"
         self.pin_button = self._icon_button(
             pin_icon(colors_muted),
-            "Keep this widget above other windows",
+            "Pinned: Keep widget expanded.",
             checkable=True,
         )
+        self.pin_button.setChecked(True)  # default to pinned expanded
         self.pin_button.toggled.connect(self._toggle_pin)
         self.mode_button = self._icon_button(
             chevron_icon(colors_muted, up=True), "Collapse"
@@ -257,9 +305,7 @@ class CompactWidget(QWidget):
     def _build_client_section(self) -> QVBoxLayout:
         section = QVBoxLayout()
         section.setSpacing(5)
-        self.client_combo = QComboBox()
-        self.client_combo.setEditable(True)
-        self.client_combo.setInsertPolicy(QComboBox.InsertPolicy.NoInsert)
+        self.client_combo = _SearchableComboBox()
         self.client_combo.setSizeAdjustPolicy(
             QComboBox.SizeAdjustPolicy.AdjustToMinimumContentsLengthWithIcon
         )
@@ -602,19 +648,43 @@ class CompactWidget(QWidget):
     # ---- window management --------------------------------------------------
 
     def _toggle_pin(self, checked: bool) -> None:
-        was_visible = self.isVisible()
-        geometry = self.geometry()
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, checked)
-        if was_visible:
-            self.setGeometry(geometry)
-            self.show()
+        # DEV-020: pinning no longer touches window flags or geometry at
+        # all — WindowStaysOnTopHint is permanent (set once in __init__).
+        # Toggling here only changes whether losing application focus
+        # auto-collapses the widget; see _on_application_state_changed,
+        # which reads the button's checked state directly.
+        self.pin_button.setToolTip(
+            "Pinned: Keep widget expanded."
+            if checked
+            else "Unpinned: Automatically collapse when inactive."
+        )
+        self.pin_button.setAccessibleName(self.pin_button.toolTip())
         self._schedule_persist()
+
+    def _on_application_state_changed(self, state: Qt.ApplicationState) -> None:
+        # Opening an internal popup (the client dropdown, a confirmation
+        # dialog, a tooltip, a context menu) keeps this application active —
+        # macOS only reports ApplicationInactive/Hidden when a *different*
+        # application becomes frontmost, which is exactly the case this
+        # should react to, and never a false positive from our own UI.
+        if self._initializing or state == Qt.ApplicationState.ApplicationActive:
+            return
+        keep_expanded = self.pin_button.isChecked()
+        if not keep_expanded and self._mode == "expanded" and self.isVisible():
+            self._mode = "collapsed"
+            self._apply_mode()
+            self._schedule_persist()
 
     def apply_state(self, state: WidgetState) -> None:
         self._mode = state.mode
-        self.setWindowFlag(Qt.WindowType.WindowStaysOnTopHint, state.always_on_top)
         with QSignalBlocker(self.pin_button):
             self.pin_button.setChecked(state.always_on_top)
+        self.pin_button.setToolTip(
+            "Pinned: Keep widget expanded."
+            if state.always_on_top
+            else "Unpinned: Automatically collapse when inactive."
+        )
+        self.pin_button.setAccessibleName(self.pin_button.toolTip())
         self._apply_mode()
         screens = [screen.availableGeometry() for screen in QGuiApplication.screens()]
         width, height = self.width(), self.height()

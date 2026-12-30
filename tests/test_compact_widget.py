@@ -4,7 +4,8 @@ from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
-from PySide6.QtCore import QRect, Qt
+from PySide6.QtCore import QPoint, QRect, Qt
+from PySide6.QtTest import QTest
 from PySide6.QtWidgets import QApplication, QScrollArea
 from qasync import QEventLoop
 
@@ -391,6 +392,139 @@ def test_duplicate_client_names_are_distinguished_in_the_selector(
     qt_loop.run_until_complete(test())
 
 
+def test_client_dropdown_lists_19_or_more_clients_and_highlights_current(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        # The synthetic fixture only defines a handful of clients; pad to
+        # 19+ to match the real 19-client profile this targets.
+        for index in range(19):
+            widget.client_combo.addItem(f"Synthetic {index}", f"synthetic-{index}")
+        assert widget.client_combo.count() >= 19
+
+        assert widget.client_combo.currentText() == controller.project.name
+        assert widget.client_combo.currentIndex() == widget.client_combo.findData(
+            controller.project.id
+        )
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_clicking_the_client_field_opens_the_full_dropdown(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    """DEV-019 root cause: an editable QComboBox only opens its popup when
+    its small arrow is clicked by default — a plain click on the text area
+    just places a text cursor, which reads as a plain field, not a
+    dropdown. The installed event filter makes any click open the popup."""
+
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+        widget.show()
+
+        assert not widget.client_combo.view().isVisible()
+        QTest.mousePress(
+            widget.client_combo.lineEdit(), Qt.MouseButton.LeftButton, pos=QPoint(5, 5)
+        )
+        assert widget.client_combo.view().isVisible()
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_dropdown_filtering_still_rejects_arbitrary_text_as_a_target(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+        original = controller.project
+
+        widget.client_combo.lineEdit().setText(
+            "Sec"
+        )  # partial, matches "Second project"
+        assert controller.project is original  # typing alone never selects
+
+        second = widget.client_combo.findData("second")
+        widget.client_combo.setCurrentIndex(second)
+        assert controller.project is not None and controller.project.id == "second"
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_opening_the_dropdown_does_not_trigger_auto_collapse(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    """Opening an internal popup must never look like the application lost
+    focus — macOS only reports deactivation when a different application
+    becomes frontmost, so nothing here should call the collapse handler,
+    but this guards the wiring regardless."""
+
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        widget.show()
+        widget.pin_button.setChecked(True)
+        widget.pin_button.setChecked(False)
+
+        widget.client_combo.showPopup()
+        assert widget.size().toTuple() == (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_confirmation_dialog_does_not_trigger_auto_collapse_and_stays_usable(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        command = ControlledCommand()
+        controller = make_controller(tmp_path, command)
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            config_path.read_text().replace(
+                "name: Simulate sync\n    active: true",
+                "name: Simulate sync\n    active: true\n    destructive: true",
+                1,
+            )
+        )
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+        widget.show()
+        widget.pin_button.setChecked(True)
+        widget.pin_button.setChecked(False)
+
+        widget.sync_button.click()
+        assert widget._sync_confirmation.active
+        assert widget.size().toTuple() == (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
 def test_shared_selection_is_reflected_while_collapsed(
     qt_loop: QEventLoop, tmp_path: Path
 ) -> None:
@@ -601,6 +735,7 @@ def test_always_on_top_preference_persists(qt_loop: QEventLoop, tmp_path: Path) 
         await until(lambda: controller.can_run)
 
         widget.show()
+        widget.pin_button.setChecked(True)
         widget.pin_button.setChecked(False)
         widget._persist_now()
         reloaded = load_widget_state(state_path)
@@ -612,24 +747,126 @@ def test_always_on_top_preference_persists(qt_loop: QEventLoop, tmp_path: Path) 
     qt_loop.run_until_complete(test())
 
 
-def test_pin_toggle_does_not_move_or_resize_the_widget(
+def test_always_on_top_is_permanent_regardless_of_pin_state(
     qt_loop: QEventLoop, tmp_path: Path
 ) -> None:
+    """DEV-020 supersedes the earlier behaviour (asserted by the removed
+    test_pin_toggle_does_not_move_or_resize_the_widget) where unpinning
+    cleared WindowStaysOnTopHint. The widget must never be sent behind
+    ordinary application windows, in either pin state; "pin" now only
+    controls whether losing application focus auto-collapses the widget."""
+
     async def test() -> None:
         controller = make_controller(tmp_path, ControlledCommand())
         widget = CompactWidget(controller, tmp_path / "widget_state.json")
         widget.show()
         before = widget.geometry()
 
+        assert bool(widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+
         widget.pin_button.setChecked(True)
         assert bool(widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
         assert widget.geometry() == before
+        assert widget.pin_button.toolTip() == "Pinned: Keep widget expanded."
 
+        widget.pin_button.setChecked(True)
         widget.pin_button.setChecked(False)
-        assert not bool(widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
+        assert bool(widget.windowFlags() & Qt.WindowType.WindowStaysOnTopHint)
         assert widget.geometry() == before
         assert widget.isVisible()
+        assert (
+            widget.pin_button.toolTip()
+            == "Unpinned: Automatically collapse when inactive."
+        )
 
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_pinned_mode_stays_expanded_when_application_deactivates(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        widget.show()
+        widget.pin_button.setChecked(True)
+
+        widget._on_application_state_changed(Qt.ApplicationState.ApplicationInactive)
+        assert widget.size().toTuple() == (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_unpinned_mode_auto_collapses_on_genuine_deactivation(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        widget.show()
+        widget.pin_button.setChecked(True)
+        widget.pin_button.setChecked(False)
+
+        widget._on_application_state_changed(Qt.ApplicationState.ApplicationInactive)
+        assert widget.size().toTuple() == (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
+        assert widget.isVisible()  # collapsed, never hidden
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_reactivation_does_not_auto_expand(qt_loop: QEventLoop, tmp_path: Path) -> None:
+    async def test() -> None:
+        controller = make_controller(tmp_path, ControlledCommand())
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        widget.show()
+        widget.pin_button.setChecked(True)
+        widget.pin_button.setChecked(False)
+        widget._on_application_state_changed(Qt.ApplicationState.ApplicationInactive)
+        assert widget.size().toTuple() == (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
+
+        widget._on_application_state_changed(Qt.ApplicationState.ApplicationActive)
+        assert widget.size().toTuple() == (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_auto_collapse_preserves_selection_and_running_operation(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    async def test() -> None:
+        command = ControlledCommand()
+        controller = make_controller(tmp_path, command)
+        widget = CompactWidget(controller, tmp_path / "widget_state.json")
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+        widget.show()
+        widget.pin_button.setChecked(True)
+        widget.pin_button.setChecked(False)
+
+        controller.select_project("second")
+        widget.sync_button.click()
+        await asyncio.wait_for(command.ready.wait(), 2)
+        run = controller.run
+
+        widget._on_application_state_changed(Qt.ApplicationState.ApplicationInactive)
+        assert widget.size().toTuple() == (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
+        assert controller.project is not None and controller.project.id == "second"
+        assert controller.run is run and controller.run.run.status.active
+
+        controller.cancel_sync()
+        await until(lambda: controller.can_run)
         controller.request_quit()
         await asyncio.wait_for(controller.stopped.wait(), 2)
 

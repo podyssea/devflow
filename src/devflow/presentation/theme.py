@@ -130,7 +130,15 @@ def apply_theme(app: QApplication) -> None:
             border-radius: 6px; padding: 4px 8px;
         }}
         QComboBox:focus {{ border-color: {colors.accent}; }}
-        QComboBox::drop-down {{ border: 0; width: 20px; }}
+        QComboBox::drop-down {{
+            subcontrol-origin: padding; subcontrol-position: top right;
+            width: 22px; border: 0;
+        }}
+        QComboBox::down-arrow {{
+            width: 0; height: 0; margin-right: 6px;
+            border-left: 4px solid transparent; border-right: 4px solid transparent;
+            border-top: 5px solid {colors.muted};
+        }}
         QComboBox QAbstractItemView {{
             background: {colors.panel}; color: {colors.text}; border: 1px solid {colors.border};
             selection-background-color: {colors.selection}; selection-color: {colors.text};
