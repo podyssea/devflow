@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QApplication,
     QFrame,
     QHBoxLayout,
+    QLabel,
     QListWidget,
     QListWidgetItem,
     QMainWindow,
@@ -22,6 +23,7 @@ from devflow.presentation.icons import (
     dashboard_icon,
     history_icon,
     logs_icon,
+    mark_icon,
     settings_icon,
 )
 from devflow.presentation.pages import HistoryPage, SettingsPage
@@ -42,6 +44,13 @@ class MainWindow(QMainWindow):
         self.setWindowTitle("DevFlow")
         self.resize(984, 720)
         self.setMinimumSize(780, 570)
+        # The one native title-bar refinement available without bridging
+        # to AppKit directly (Stage N.3 investigated that bridge for
+        # vibrancy; the user rejected production use of it, and this
+        # stage's restrictions keep title-bar work to supported Qt APIs
+        # only) - a no-op today since this window has no QToolBar, but
+        # correct/forward-looking if one is ever added.
+        self.setUnifiedTitleAndToolBarOnMac(True)
 
         workspace = QWidget()
         workspace.setObjectName("workspace")
@@ -52,11 +61,18 @@ class MainWindow(QMainWindow):
 
         sidebar = QFrame()
         sidebar.setObjectName("sidebar")
-        sidebar.setFixedWidth(174)
+        sidebar.setFixedWidth(210)
         sidebar_layout = QVBoxLayout(sidebar)
-        sidebar_layout.setContentsMargins(14, 26, 14, 14)
+        sidebar_layout.setContentsMargins(18, 26, 18, 14)
         sidebar_layout.setSpacing(18)
-        sidebar_layout.addWidget(label("DevFlow", name="brand"))
+        brand_row = QHBoxLayout()
+        brand_row.setSpacing(8)
+        self.brand_icon = QLabel()
+        self.brand_icon.setPixmap(mark_icon(self._icon_color(), size=18).pixmap(18, 18))
+        brand_row.addWidget(self.brand_icon)
+        brand_row.addWidget(label("DevFlow", name="brand"))
+        brand_row.addStretch()
+        sidebar_layout.addLayout(brand_row)
         self.navigation = QListWidget()
         self.navigation.setAccessibleName("Navigation")
         self.navigation.setObjectName("navigation")
@@ -146,6 +162,7 @@ class MainWindow(QMainWindow):
         them in lockstep with `colorSchemeChanged`, mirroring the compact
         widget's `_refresh_icon_colors`."""
         color = self._icon_color()
+        self.brand_icon.setPixmap(mark_icon(color, size=18).pixmap(18, 18))
         for row, (_, factory) in enumerate(self._navigation_icon_factories):
             self.navigation.item(row).setIcon(factory(color))
 
@@ -238,8 +255,16 @@ class MainWindow(QMainWindow):
     def _show_run(self) -> None:
         if self._controller.run is not None:
             self.dashboard.show_run(self._controller.run, self._controller.run_target)
-            self.dashboard.status.setText(self._controller.run_status)
-            self.dashboard.cancel_button.setEnabled(self._controller.can_cancel)
+            # `show_controls` recomputes the status dot's text+role (not
+            # just its text) and the run/cancel button state together -
+            # a correct, idempotent superset of what this used to do by
+            # reaching into `dashboard.status`/`dashboard.cancel_button`
+            # directly. That direct access stopped working the moment
+            # `dashboard.status` became a status_dot composite widget
+            # instead of a plain QLabel (no `.setText()`) - a latent
+            # crash-on-active-run bug no existing test exercised until
+            # this stage's correction pass caught it.
+            self.dashboard.show_controls(self._controller)
 
     def changeEvent(self, event: QEvent) -> None:
         super().changeEvent(event)

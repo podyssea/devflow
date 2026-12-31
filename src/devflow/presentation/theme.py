@@ -46,9 +46,18 @@ class Colors:
 # same reason as before. Every foreground/background pairing actually
 # used in the stylesheet below is verified against the WCAG relative-
 # luminance formula, not assumed - see the Stage N.1 verification output.
+#
+# Stage N.4: `sidebar` deepened in both themes (measured: the previous
+# values sat at a 1.02-1.05 contrast ratio against `background` -
+# essentially imperceptible as two distinct surfaces). Real macOS apps
+# lean on vibrancy/translucency for this separation, which this app does
+# not use (Stage N.3 investigated and the user rejected production
+# vibrancy); a flat app needs a more deliberate color step to read as
+# two regions instead of one. `text`/`muted` against the new `sidebar`
+# were re-measured and still clear 4.5:1+ in both themes.
 LIGHT = Colors(
     background="#F5F5F7",
-    sidebar="#F0F0F2",
+    sidebar="#E7E7EA",
     panel="#FFFFFF",
     elevated="#EEEEF0",
     text="#1D1D1F",
@@ -67,7 +76,7 @@ LIGHT = Colors(
 )
 DARK = Colors(
     background="#1C1C1E",
-    sidebar="#1E1E20",
+    sidebar="#141416",
     panel="#232325",
     elevated="#2C2C2E",
     text="#F5F5F7",
@@ -77,7 +86,15 @@ DARK = Colors(
     accent="#818CF8",
     accent_hover="#909AF9",
     accent_text="#A5B4FC",
-    console="#1C1C1E",
+    # Stage N.4 correction: this was identical to `background` (#1C1C1E)
+    # - invisible as a distinct "terminal" surface once the Dashboard's
+    # console lost its card border (removing that border is what this
+    # correction pass explicitly asked for). Reused the same deepened
+    # tone as `sidebar` - both read as "recessed" regions relative to
+    # the main content background, verified at 16.9:1 against
+    # `console_text` (was already fine in LIGHT, where console and
+    # background were never the same color).
+    console="#141416",
     console_text="#F5F5F7",
     alert="#F87171",
     success="#4ADE80",
@@ -112,8 +129,17 @@ def apply_theme(app: QApplication) -> None:
             background: transparent; border: 0;
         }}
         QFrame#sidebar {{ background: {colors.sidebar}; border-right: 1px solid {colors.border}; }}
+        /* Stage N.4: dropped the 1px border full-window pages previously
+        drew around every panel() group - "card-heavy" was explicit
+        feedback. The background-tint-against-page step (panel vs
+        background/sidebar) now carries all the grouping on its own,
+        matching the compact widget's own N.1/N.2 direction ("hierarchy
+        via whitespace/background, not borders"). `#widgetSurface` below
+        (the compact widget's own surface) is untouched - a different
+        rule, deliberately kept as-is per Stage N.4's restriction against
+        changing the accepted N.2 widget. */
         QFrame[panel="true"] {{
-            background: {colors.panel}; border: 1px solid {colors.border};
+            background: {colors.panel}; border: 0;
             border-radius: {RADIUS_LARGE}px;
         }}
         QLabel {{ color: {colors.text}; background: transparent; }}
@@ -267,5 +293,31 @@ def apply_theme(app: QApplication) -> None:
             color: {colors.muted}; background: {colors.panel}; padding: 7px;
             border: 0; border-bottom: 1px solid {colors.border};
         }}
+        /* Stage N.4: a thin, subtle, native-inspired scrollbar - the
+        unstyled Qt default renders as a chunky, non-native-looking
+        scrollbar once an app-wide QSS stylesheet is in effect (which
+        overrides the platform style's own rendering). Not real macOS
+        auto-hiding overlay scrollbars (that needs native AppKit
+        bridging, out of scope - see the Stage N.3 vibrancy
+        investigation for why that bridge isn't used here), but thin,
+        borderless, and unobtrusive, same spirit. */
+        QScrollBar:vertical {{
+            background: transparent; width: 10px; margin: 2px 2px 2px 0;
+        }}
+        QScrollBar::handle:vertical {{
+            background: {colors.border}; border-radius: 4px; min-height: 24px;
+        }}
+        QScrollBar::handle:vertical:hover {{ background: {colors.muted}; }}
+        QScrollBar:horizontal {{
+            background: transparent; height: 10px; margin: 0 2px 2px 2px;
+        }}
+        QScrollBar::handle:horizontal {{
+            background: {colors.border}; border-radius: 4px; min-width: 24px;
+        }}
+        QScrollBar::handle:horizontal:hover {{ background: {colors.muted}; }}
+        QScrollBar::add-line, QScrollBar::sub-line {{
+            height: 0; width: 0; border: none; background: none;
+        }}
+        QScrollBar::add-page, QScrollBar::sub-page {{ background: none; }}
         """
     )

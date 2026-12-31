@@ -121,6 +121,14 @@ def set_status_dot(widget: QWidget, text: str, role: str = "") -> None:
     widget.dot.setProperty("role", role)
     widget.dot.style().unpolish(widget.dot)
     widget.dot.style().polish(widget.dot)
+    # Stage N.4: found via the Dashboard's git-status line (a long string
+    # replacing a short/empty one) rendering visibly clipped - the parent
+    # layout's cached size hint for this Maximum-policy widget doesn't
+    # always get invalidated by the text change alone within a single
+    # event-loop pass. `updateGeometry()` forces that invalidation
+    # immediately rather than relying on an incidental later pass to
+    # catch it.
+    widget.updateGeometry()
 
 
 def run_status_role(
