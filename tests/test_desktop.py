@@ -452,13 +452,17 @@ def test_dashboard_surfaces_and_acknowledges_an_uncertain_sync_outcome(
     qt_loop.run_until_complete(test())
 
 
-def test_sync_confirmation_names_client_directory_and_remote_destination(
+def test_sync_confirmation_names_client_directory_and_remote_host(
     tmp_path: Path,
 ) -> None:
     """The destructive-sync confirmation must let the user recognise
     exactly what is about to run: which client, which local directory,
-    and which remote host/path it affects - not just the workflow's
-    display name."""
+    and which remote host it affects - not just the workflow's display
+    name. It must NOT show the environment's Compose directory as the
+    sync's own destination: that directory is only where Docker
+    lifecycle operations run, and can differ from wherever the opaque
+    sync command (e.g. an rsync baked into a shell script) actually
+    sends anything - DevFlow has no field for that real destination."""
 
     class FakeSync:
         configuration_path = tmp_path / "config.yaml"
@@ -503,4 +507,6 @@ def test_sync_confirmation_names_client_directory_and_remote_destination(
     assert "ExampleClient / Development" in text
     assert "/home/developer/projects/ExampleClient" in text
     assert "developer@dev.example.test" in text
-    assert "/opt/development/ExampleClient/docker" in text
+    # The Compose directory is a different, Docker-only destination -
+    # showing it here would misrepresent where this sync actually goes.
+    assert "/opt/development/ExampleClient/docker" not in text

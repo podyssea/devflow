@@ -6,9 +6,18 @@ from devflow.presentation.controller import DesktopController
 
 
 def sync_confirmation_text(controller: DesktopController, target: SyncTarget) -> str:
-    """The client, local working directory and remote destination this
+    """The client, local working directory and remote host this
     destructive sync affects - so confirming it is an informed decision,
-    not just naming the workflow."""
+    not just naming the workflow.
+
+    Deliberately does NOT show `target.compose.directory`: that is the
+    separate directory Compose lifecycle operations use, not where this
+    sync's own command actually sends anything - DevFlow treats the
+    configured command as an opaque script and has no field for its real
+    remote destination (e.g. the path rsync targets inside it). The two
+    can coincide for one client's layout and still differ for another's;
+    showing the Compose directory here would assert a destination
+    DevFlow cannot actually verify."""
     command = target.workflow.step.command
     directory = command.directory_relative_to(controller.sync.configuration_path.parent)
     lines = [
@@ -16,10 +25,7 @@ def sync_confirmation_text(controller: DesktopController, target: SyncTarget) ->
         f"Working directory: {directory}",
     ]
     if target.ssh is not None:
-        destination = f"{target.ssh.username}@{target.ssh.hostname}"
-        if target.compose is not None:
-            destination += f":{target.compose.directory}"
-        lines.append(f"Remote destination: {destination}")
+        lines.append(f"Remote host: {target.ssh.username}@{target.ssh.hostname}")
     return "\n".join(lines)
 
 
