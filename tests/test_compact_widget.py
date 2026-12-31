@@ -1009,7 +1009,10 @@ def test_widget_remote_section_shows_the_correct_target_after_switching(
         # No environment in the synthetic config has SSH/Compose configured,
         # so the remote section correctly reports no remote target rather
         # than inventing one.
-        assert "No remote environment" in widget.remote_status_label.text()
+        # Stage N.2 split the single remote_status_label into an identity
+        # label + a status_dot (remote_status); the "no target" text now
+        # lives in the dot's text_label.
+        assert "No remote environment" in widget.remote_status.text_label.text()
         assert not widget.start_button.isEnabled()
 
         controller.request_quit()

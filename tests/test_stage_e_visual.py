@@ -166,8 +166,11 @@ def test_sync_status_label_does_not_stretch_to_button_height(
         QApplication.processEvents()
         # Before the fix this stretched to match sync_button's full row
         # height; a correctly vertically-centered label stays at (or near)
-        # its own natural text height instead.
-        assert widget.sync_status_label.height() < widget.sync_button.height()
+        # its own natural text height instead. Stage N.2 replaced the plain
+        # status-pill label with the shared `status_dot` component
+        # (renamed sync_status_label -> sync_status), but the same
+        # invariant still applies to the composite widget.
+        assert widget.sync_status.height() < widget.sync_button.height()
         controller.request_quit()
         await asyncio.wait_for(controller.stopped.wait(), 2)
 

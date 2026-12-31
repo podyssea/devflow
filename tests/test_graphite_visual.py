@@ -207,7 +207,9 @@ def test_launcher_tiles_are_tool_buttons_with_icons_and_labels(
     assert set(widget.launch_buttons) == set(LaunchKind)
     for button in widget.launch_buttons.values():
         assert isinstance(button, QToolButton)
-        assert button.objectName() == "launcherTile"
+        # Stage N.2: permanently bordered launcherTile -> shared borderless
+        # toolbarControl family (also used by the header chrome buttons).
+        assert button.objectName() == "toolbarControl"
         assert not button.icon().isNull()
         assert button.text()
 

@@ -4,6 +4,7 @@ from PySide6.QtWidgets import (
     QHBoxLayout,
     QLabel,
     QScrollArea,
+    QSizePolicy,
     QVBoxLayout,
     QWidget,
 )
@@ -81,17 +82,29 @@ def status_dot(text: str = "", role: str = "") -> QWidget:
     """Stage N.1 reusable status indicator: a small colored "●" glyph
     (`QLabel#statusDot`, sized down in theme.py) next to a plain-text
     description - the macos-design-skill-aligned replacement for
-    `status_pill`'s filled badge, built here as foundation and not yet
-    wired into any page or the compact widget. The dot's role/color is
-    purely an accelerator; `text_label` always carries the actual
-    condition in words at normal (never muted-only) text color, so
-    status is never communicated by color alone.
+    `status_pill`'s filled badge. The dot's role/color is purely an
+    accelerator; `text_label` always carries the actual condition in
+    words at normal (never muted-only) text color, so status is never
+    communicated by color alone.
 
     Exposes `.dot` and `.text_label` so callers can inspect/test either
     part directly; `set_status_dot` below is the paired mutator, mirroring
     `status_pill`/`set_status_pill`'s existing calling convention.
+
+    The outer widget is capped at `Maximum` horizontal size policy - a
+    plain QWidget otherwise grows to fill whatever a parent QVBoxLayout
+    column gives it (its default policy allows growth), and a surplus
+    width then gets split roughly evenly between `dot` and `text_label`
+    (both plain QLabels, both growable) by the internal QHBoxLayout -
+    visually tearing the dot away from its text by however much surplus
+    there is. `Maximum` keeps this widget hugging its natural content
+    size, which is what a short "dot + a few words" indicator should
+    always do regardless of how wide its container happens to be
+    (Stage N.3: found via the remote section, whose status_dot sits
+    below a long environment-name line that stretches the column wide).
     """
     widget = QWidget()
+    widget.setSizePolicy(QSizePolicy.Policy.Maximum, QSizePolicy.Policy.Preferred)
     layout = QHBoxLayout(widget)
     layout.setContentsMargins(0, 0, 0, 0)
     layout.setSpacing(6)

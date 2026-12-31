@@ -145,43 +145,40 @@ def apply_theme(app: QApplication) -> None:
         QLabel#widgetSectionLabel {{
             font-size: 10px; font-weight: 700; letter-spacing: 1px; color: {colors.muted};
         }}
-        QToolButton#chromeButton {{
-            color: {colors.muted}; background: transparent; border: 1px solid transparent;
-            border-radius: {RADIUS_SMALL}px; padding: 3px 7px;
-        }}
-        QToolButton#chromeButton:hover {{ background: {colors.elevated}; color: {colors.text}; }}
-        QToolButton#chromeButton:pressed {{ background: {colors.selection}; }}
-        QToolButton#chromeButton:checked {{
-            background: {colors.selection}; color: {colors.accent_text}; border-color: {colors.selection};
-        }}
-        /* Reusable borderless toolbar-style control (Stage N.1 foundation
-        - not yet wired into any specific widget). Transparent at rest, a
-        soft highlight on hover/press, same shape language as the
-        existing compact-widget chrome buttons so both read as one
-        family once this is adopted elsewhere. */
+        /* Reusable borderless toolbar-style control (Stage N.1 foundation,
+        wired into real widgets starting Stage N.2: the compact widget's
+        header chrome - pin/collapse/open - and its tool launchers all use
+        this one class now, replacing the former separate `chromeButton`
+        and `launcherTile` rules). Transparent at rest, a soft highlight on
+        hover/press, no permanent border - the macos-design skill calls
+        out permanent control borders as something to avoid. Also serves
+        icon+label tool-launcher buttons, hence the explicit font-size
+        (harmless to the icon-only chrome buttons elsewhere, which never
+        show text). */
         QToolButton#toolbarControl {{
             color: {colors.muted}; background: transparent; border: 1px solid transparent;
-            border-radius: {RADIUS_SMALL}px; padding: 4px 8px;
+            border-radius: {RADIUS_SMALL}px; padding: 4px 8px; font-size: 11.5px;
         }}
         QToolButton#toolbarControl:hover:enabled {{ background: {colors.elevated}; color: {colors.text}; }}
         QToolButton#toolbarControl:pressed:enabled {{ background: {colors.selection}; }}
         QToolButton#toolbarControl:checked {{
             background: {colors.selection}; color: {colors.accent_text};
         }}
-        QToolButton#toolbarControl:disabled {{ color: {colors.border}; }}
+        /* Stage N.1 shipped this as `color: colors.border` - correct for
+        a hairline separator, but that same token measures ~1.3:1 against
+        every surface (intentionally, separators aren't meant to be read),
+        so a disabled toolbarControl using it was effectively invisible
+        rather than legibly disabled. Found wiring the first real
+        disabled toolbarControl (tool launchers) in Stage N.2; `muted`
+        clears 4.5:1+ against every surface in both themes (see Stage
+        N.1's contrast measurements). */
+        QToolButton#toolbarControl:disabled {{ color: {colors.muted}; }}
+        QToolButton#toolbarControl:focus {{ border: 2px solid {colors.accent}; }}
         /* The small "●" glyph used by `components.status_dot` - sized
         down from the default label font so it reads as a dot, not a
         bullet point; color comes from the existing `role` system
         (QLabel[role=...] below), so no new color rule is needed. */
         QLabel#statusDot {{ font-size: 9px; }}
-        QToolButton#launcherTile {{
-            color: {colors.text}; background: {colors.elevated};
-            border: 1px solid {colors.border}; border-radius: {RADIUS_MEDIUM}px;
-            padding: 6px 2px; font-size: 11px;
-        }}
-        QToolButton#launcherTile:hover:enabled {{ background: {colors.selection}; border-color: {colors.accent}; }}
-        QToolButton#launcherTile:pressed:enabled {{ background: {colors.selection}; }}
-        QToolButton#launcherTile:disabled {{ color: {colors.muted}; background: {colors.background}; }}
         QLabel#status {{
             background: {colors.elevated}; color: {colors.text};
             font-weight: 600; padding: 5px 10px; border-radius: {RADIUS_SMALL}px;

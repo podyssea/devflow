@@ -45,13 +45,15 @@ from PySide6.QtWidgets import (
 )
 
 from devflow.domain.configuration import LaunchKind
-from devflow.domain.remote import ContainerAction, OperationStatus
+from devflow.domain.remote import ConnectionState, ContainerAction, OperationStatus
 from devflow.persistence.widget_state import WidgetMode, WidgetState, save_widget_state
 from devflow.presentation.components import (
+    connection_status,
     divider,
     label,
     run_status_role,
-    set_status_pill,
+    set_status_dot,
+    status_dot,
 )
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import LAUNCH_LABELS
@@ -62,9 +64,11 @@ from devflow.presentation.icons import (
     editor_icon,
     expand_icon,
     folder_icon,
+    history_icon,
     mark_icon,
     pin_icon,
     refresh_icon,
+    settings_icon,
     terminal_icon,
 )
 from devflow.presentation.remote_dialogs import (
@@ -166,6 +170,27 @@ def _elide(target: QLabel, text: str, width: int) -> None:
     metrics = QFontMetrics(target.font())
     target.setText(metrics.elidedText(text, Qt.TextElideMode.ElideRight, width))
     target.setToolTip(text)
+
+
+def _elide_status_dot(widget: QWidget, text: str, role: str, width: int) -> None:
+    """`set_status_dot` sets its text verbatim (matching `set_status_pill`'s
+    simple, non-eliding contract) - this widget-specific wrapper adds the
+    same elide-with-tooltip treatment the plain labels already get here."""
+    _elide(widget.text_label, text, width)
+    widget.dot.setProperty("role", role)
+    widget.dot.style().unpolish(widget.dot)
+    widget.dot.style().polish(widget.dot)
+
+
+def _environment_only_label(full_label: str) -> str:
+    """`RemoteTarget.label` is built elsewhere as f"{client} / {environment}"
+    - the compact widget already shows the client name via its own
+    selector above this section, so repeating it here would be redundant
+    (Stage N.2: "avoid repeating the selected client name unnecessarily").
+    Falls back to the full label if the separator isn't present, which
+    only means no name is dropped - never a wrong one shown."""
+    _, _, environment = full_label.partition(" / ")
+    return environment or full_label
 
 
 def _icon_color() -> str:
@@ -386,17 +411,22 @@ class CompactWidget(QWidget):
         # each end) so that gap is split into several modest gaps spread
         # through the layout, instead of one or two large dead areas -
         # redistributing unused space rather than just relocating it.
+        # Stage N.2: hairlines between every section (5 in total across this
+        # layout previously) read as excess chrome under the native-macOS
+        # direction - "hierarchy via whitespace, background shades, and
+        # typography, not borders" - so only the two structurally
+        # meaningful ones remain: below the header (chrome/content
+        # boundary) and above the footer (content/nav boundary). The
+        # existing `addStretch(1)` gaps between sections now carry that
+        # separation alone.
         body.addStretch(1)
         body.addLayout(self._build_client_section())
         body.addStretch(1)
-        body.addWidget(divider())
         body.addLayout(self._build_tools_section())
         body.addStretch(1)
-        body.addWidget(divider())
         body.addLayout(self._build_sync_section())
         body.addStretch(1)
         if controller.remote is not None:
-            body.addWidget(divider())
             body.addLayout(self._build_remote_section())
             body.addStretch(1)
         expanded_layout.addLayout(body, 1)
@@ -430,7 +460,7 @@ class CompactWidget(QWidget):
         self, icon, tooltip: str, *, checkable: bool = False
     ) -> QToolButton:
         button = QToolButton()
-        button.setObjectName("chromeButton")
+        button.setObjectName("toolbarControl")
         button.setIcon(icon)
         button.setToolTip(tooltip)
         button.setAccessibleName(tooltip)
@@ -456,6 +486,8 @@ class CompactWidget(QWidget):
         tile_color = _tile_icon_color()
         for kind, button in self.launch_buttons.items():
             button.setIcon(_LAUNCH_ICONS[kind](tile_color))
+        self.history_button.setIcon(history_icon(_icon_color()))
+        self.settings_button.setIcon(settings_icon(_icon_color()))
 
     def _build_header(self) -> QWidget:
         header = _DragHeader(self)
@@ -532,15 +564,14 @@ class CompactWidget(QWidget):
         self.branch_icon_label = QLabel()
         self.branch_icon_label.setPixmap(branch_icon(_icon_color()).pixmap(14, 14))
         self.branch_label = label("—")
-        self.git_chip = label("", role="muted")
-        self.git_refresh_button = QPushButton("Refresh")
-        self.git_refresh_button.setIcon(refresh_icon(_icon_color()))
-        self.git_refresh_button.setObjectName("compactButton")
-        self.git_refresh_button.setAccessibleName("Refresh Git status")
+        self.git_status = status_dot("", role="muted")
+        self.git_refresh_button = self._icon_button(
+            refresh_icon(_icon_color()), "Refresh Git status"
+        )
         self.git_refresh_button.clicked.connect(self._controller.refresh_git)
         git_row.addWidget(self.branch_icon_label)
         git_row.addWidget(self.branch_label)
-        git_row.addWidget(self.git_chip)
+        git_row.addWidget(self.git_status)
         git_row.addStretch()
         git_row.addWidget(self.git_refresh_button)
         section.addLayout(git_row)
@@ -565,12 +596,17 @@ class CompactWidget(QWidget):
         self.launch_buttons: dict[LaunchKind, QToolButton] = {}
         for kind, title in LAUNCH_LABELS.items():
             button = QToolButton()
-            button.setObjectName("launcherTile")
+            button.setObjectName("toolbarControl")
             button.setText(title)
             button.setIcon(_LAUNCH_ICONS[kind](tile_color))
             button.setIconSize(QSize(20, 20))
             button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            # Comfortable click target even though the fill/border that
+            # used to visually anchor the hit area at rest is gone now
+            # that this is a borderless toolbarControl, not a permanently
+            # bordered launcherTile card.
+            button.setMinimumHeight(52)
             button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
             button.setAccessibleName(f"Open in {title}")
             button.clicked.connect(
@@ -591,9 +627,9 @@ class CompactWidget(QWidget):
         self.sync_button = QPushButton("Run sync")
         self.sync_button.setObjectName("primary")
         self.sync_button.clicked.connect(self._request_sync)
-        self.sync_status_label = label("Ready", name="status")
+        self.sync_status = status_dot("Ready", role="")
         actions.addWidget(self.sync_button, 1)
-        actions.addWidget(self.sync_status_label, 0, Qt.AlignmentFlag.AlignVCenter)
+        actions.addWidget(self.sync_status, 0, Qt.AlignmentFlag.AlignVCenter)
         section.addLayout(actions)
         self.sync_detail_label = label("", role="muted")
         section.addWidget(self.sync_detail_label)
@@ -616,8 +652,10 @@ class CompactWidget(QWidget):
         # client selector are - a one-word eyebrow disambiguates what they
         # act on without adding a heading to every section.
         section.addWidget(label("REMOTE", name="widgetSectionLabel"))
-        self.remote_status_label = label("")
-        section.addWidget(self.remote_status_label)
+        self.remote_identity_label = label("")
+        section.addWidget(self.remote_identity_label)
+        self.remote_status = status_dot("", role="")
+        section.addWidget(self.remote_status)
         self.remote_detail_label = label("", role="muted")
         section.addWidget(self.remote_detail_label)
 
@@ -687,9 +725,11 @@ class CompactWidget(QWidget):
         footer.setSpacing(6)
         self.history_button = QPushButton("History")
         self.history_button.setObjectName("linkButton")
+        self.history_button.setIcon(history_icon(_icon_color()))
         self.history_button.clicked.connect(self.history_requested.emit)
         self.settings_button = QPushButton("Settings")
         self.settings_button.setObjectName("linkButton")
+        self.settings_button.setIcon(settings_icon(_icon_color()))
         self.settings_button.clicked.connect(self.settings_requested.emit)
         footer.addWidget(self.history_button)
         footer.addWidget(self.settings_button)
@@ -726,7 +766,7 @@ class CompactWidget(QWidget):
         run_status = controller.run.run.status if controller.run else None
         cancelling = bool(controller.run and controller.run.cancelling)
         role = run_status_role(controller.run_error, run_status, cancelling)
-        set_status_pill(self.sync_status_label, controller.run_status, role)
+        set_status_dot(self.sync_status, controller.run_status, role)
         reason = controller.sync_reason
         outcome = controller.last_outcome
         if reason and not controller.can_run and not controller.can_cancel:
@@ -749,24 +789,21 @@ class CompactWidget(QWidget):
         status = controller.git
         if status is None:
             _elide(self.branch_label, "—", BRANCH_ELIDE_WIDTH)
-            self.git_chip.setText(controller.git_message)
-            self.git_chip.setProperty("role", "muted")
+            set_status_dot(self.git_status, controller.git_message, "muted")
         elif status.dirty:
             _elide(
                 self.branch_label, status.branch or "Detached HEAD", BRANCH_ELIDE_WIDTH
             )
-            self.git_chip.setText(
-                f"Dirty · {status.modified + status.staged + status.untracked}"
+            set_status_dot(
+                self.git_status,
+                f"Dirty · {status.modified + status.staged + status.untracked}",
+                "warning",
             )
-            self.git_chip.setProperty("role", "warning")
         else:
             _elide(
                 self.branch_label, status.branch or "Detached HEAD", BRANCH_ELIDE_WIDTH
             )
-            self.git_chip.setText("Clean")
-            self.git_chip.setProperty("role", "success")
-        self.git_chip.style().unpolish(self.git_chip)
-        self.git_chip.style().polish(self.git_chip)
+            set_status_dot(self.git_status, "Clean", "success")
         self._show_collapsed_summary()
 
     def _show_launch(self) -> None:
@@ -782,29 +819,39 @@ class CompactWidget(QWidget):
             return
         target = remote.target
         if target is None:
-            _elide(
-                self.remote_status_label,
-                "No remote environment configured",
-                STATUS_ELIDE_WIDTH,
+            self.remote_identity_label.setVisible(False)
+            set_status_dot(
+                self.remote_status, "No remote environment configured", "muted"
             )
         else:
-            snapshot = remote.service.snapshots.get(target)
-            text = f"{target.label} · {remote.state.value}"
-            if snapshot:
-                running = len(
-                    {
-                        item.service
-                        for item in snapshot.instances
-                        if item.state == "running"
-                    }
+            self.remote_identity_label.setVisible(True)
+            _elide(
+                self.remote_identity_label,
+                _environment_only_label(target.label),
+                STATUS_ELIDE_WIDTH,
+            )
+            if remote.state is ConnectionState.CONNECTED and not target.compose:
+                # No Compose project configured for this environment - there
+                # is nothing to report status on, which is not the same
+                # thing as a failed status fetch (the branch below, via
+                # freshness "Unavailable"), so this must not say "Status
+                # unavailable".
+                role, text = "success", "Connected"
+            else:
+                role, text = connection_status(
+                    remote.state, remote.service.freshness(target)
                 )
-                text += (
-                    f" · {running}/{len(snapshot.services)} running "
-                    f"({remote.service.freshness(target).lower()})"
-                )
-            elif target.compose:
-                text += " · Status unavailable"
-            _elide(self.remote_status_label, text, STATUS_ELIDE_WIDTH)
+                snapshot = remote.service.snapshots.get(target)
+                if snapshot:
+                    running = len(
+                        {
+                            item.service
+                            for item in snapshot.instances
+                            if item.state == "running"
+                        }
+                    )
+                    text = f"{text} · {running}/{len(snapshot.services)} running"
+            _elide_status_dot(self.remote_status, text, role, STATUS_ELIDE_WIDTH)
 
         reason = container_action_reason(remote)
         enabled = target is not None and not reason
