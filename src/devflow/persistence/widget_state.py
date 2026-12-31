@@ -18,6 +18,15 @@ class WidgetState:
     Deliberately excludes width/height: the widget is fixed-size per mode
     (DEV-017), so only position, pin, visibility, and collapsed/expanded
     mode are meaningful local state.
+
+    `x`/`y` are wherever the widget currently sits (either mode) - unchanged
+    meaning from before. `expanded_x`/`expanded_y` are new: the separately
+    remembered *expanded* position, restored when expanding from the
+    collapsed docking spot, which is never itself persisted as the
+    expanded position. Both `None` for a file saved before this existed;
+    callers fall back to `x`/`y` when the last known mode was "expanded"
+    (it was already the expanded position), or to a freshly computed
+    default otherwise.
     """
 
     x: int
@@ -25,6 +34,8 @@ class WidgetState:
     always_on_top: bool = True
     visible: bool = True
     mode: WidgetMode = "expanded"
+    expanded_x: int | None = None
+    expanded_y: int | None = None
 
 
 def load_widget_state(path: Path) -> WidgetState | None:
@@ -49,12 +60,16 @@ def load_widget_state(path: Path) -> WidgetState | None:
         mode = raw.get("mode", "expanded")
         if mode not in _MODES:
             mode = "expanded"
+        expanded_x = raw.get("expanded_x")
+        expanded_y = raw.get("expanded_y")
         return WidgetState(
             x=int(raw["x"]),
             y=int(raw["y"]),
             always_on_top=bool(raw["always_on_top"]),
             visible=bool(raw["visible"]),
             mode=mode,
+            expanded_x=int(expanded_x) if expanded_x is not None else None,
+            expanded_y=int(expanded_y) if expanded_y is not None else None,
         )
     except (KeyError, TypeError, ValueError):
         return None
@@ -69,6 +84,8 @@ def save_widget_state(path: Path, state: WidgetState) -> None:
         "always_on_top": state.always_on_top,
         "visible": state.visible,
         "mode": state.mode,
+        "expanded_x": state.expanded_x,
+        "expanded_y": state.expanded_y,
     }
     tmp_name: str | None = None
     try:

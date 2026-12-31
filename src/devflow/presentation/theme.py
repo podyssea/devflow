@@ -3,9 +3,13 @@ from dataclasses import dataclass
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QApplication
 
-PAGE_MARGIN = 28
-SECTION_GAP = 20
+# Graphite spacing/radius scale (graphite-kit/tokens.json: spacing, radius).
+PAGE_MARGIN = 24
+SECTION_GAP = 16
 PANEL_PADDING = 16
+RADIUS_SMALL = 6
+RADIUS_MEDIUM = 8
+RADIUS_LARGE = 12
 
 
 @dataclass(frozen=True)
@@ -13,83 +17,91 @@ class Colors:
     background: str
     sidebar: str
     panel: str
+    elevated: str
     text: str
     muted: str
     border: str
     selection: str
     accent: str
     accent_hover: str
+    accent_text: str
     console: str
     console_text: str
     alert: str
     success: str
     warning: str
+    info: str
 
 
+# Graphite Design 2.0 palette (graphite-kit/tokens.json), with two values
+# the token file deliberately leaves to implementation: `selection` (a
+# low-alpha accent tint over `panel`/`elevated`, computed rather than
+# invented, so hover/selected states read as "accent-tinted" consistent
+# with the reference) and `accent_hover` (accent shifted toward white in
+# dark mode, toward black in light mode). Every other value is copied
+# directly from tokens.json without adjustment. Contrast for every
+# foreground/background pairing actually used below is verified in
+# `deliverables/graphite-v2-prototype-1.zip`'s contrast-ratios.txt, not
+# assumed from the source palette alone.
 LIGHT = Colors(
-    "#f8f9fb",
-    "#eef1f5",
-    "#ffffff",
-    "#172234",
-    "#506079",
-    "#d4dce7",
-    "#dbe8f9",
-    "#2159ae",
-    "#17488f",
-    "#172234",
-    "#e0e9fa",
-    "#9d3a29",
-    "#1d7a4c",
-    "#9a6a12",
+    background="#F5F6F8",
+    sidebar="#E9EBF1",
+    panel="#FFFFFF",
+    elevated="#E9EBF1",
+    text="#171A22",
+    muted="#50596B",
+    border="#C9CED8",
+    selection="#EAE9F6",
+    accent="#4F46B5",
+    accent_hover="#433C9A",
+    accent_text="#4338A0",
+    console="#0F1115",
+    console_text="#F1F2F4",
+    alert="#B91C1C",
+    success="#166534",
+    warning="#854D0E",
+    info="#1D4ED8",
 )
 DARK = Colors(
-    "#151a22",
-    "#191f29",
-    "#202834",
-    "#eef2fa",
-    "#a9b8cb",
-    "#3c495d",
-    "#2e4162",
-    "#2a62b9",
-    "#346fc6",
-    "#10161e",
-    "#dce7fa",
-    "#ffae98",
-    "#52b985",
-    "#dba94a",
+    background="#0F1115",
+    sidebar="#252A32",
+    panel="#1A1D23",
+    elevated="#252A32",
+    text="#F1F2F4",
+    muted="#969BA6",
+    border="#2F3540",
+    selection="#2A2F45",
+    accent="#818CF8",
+    accent_hover="#909AF9",
+    accent_text="#A5B4FC",
+    console="#0F1115",
+    console_text="#F1F2F4",
+    alert="#F87171",
+    success="#4ADE80",
+    warning="#FBBF24",
+    info="#60A5FA",
 )
 
 
 def current_colors(app: QApplication) -> Colors:
     """The palette `apply_theme` last chose for `app` - so other widgets
     (icons painted outside the stylesheet, such as a custom combo-box
-    arrow) can track the same light/dark decision instead of hardcoding a
-    color that never adapts when the system appearance changes."""
+    arrow or the header mark) can track the same light/dark decision
+    instead of hardcoding a color that never adapts when the system
+    appearance changes."""
     return DARK if app.styleHints().colorScheme() == Qt.ColorScheme.Dark else LIGHT
 
 
 def apply_theme(app: QApplication) -> None:
     colors = current_colors(app)
-    # Dark backgrounds desaturate the shared `accent` enough that text set
-    # directly in it (link-style buttons, with no border/fill to help
-    # contrast; the "active"/in-progress status role) measures below
-    # 4.5:1 against every dark surface it appears on - verified via the
-    # WCAG relative-luminance formula, not eyeballed. Lighten just these
-    # text uses in dark mode; `accent`/`accent_hover` themselves are left
-    # untouched so primary-button branding is unaffected.
-    dark_accent_text = "#82b3ee"
-    dark_accent_text_hover = "#9ec4f1"
-    link_color = dark_accent_text if colors is DARK else colors.accent
-    link_hover = dark_accent_text_hover if colors is DARK else colors.accent_hover
-    active_text = dark_accent_text if colors is DARK else colors.accent
-    # The status pill's filled `selection` background is a new combination
-    # this phase introduces - re-measuring against it (not assuming the
-    # existing `success`/`warning` tokens still clear 4.5:1 just because
-    # they're fine elsewhere) found they don't quite, in both themes.
-    # Scoped to the pill alone; the plain `QLabel[role=...]` tokens used
-    # everywhere else are untouched.
-    pill_success = "#76c69e" if colors is DARK else "#166a40"
-    pill_warning = colors.warning if colors is DARK else "#86590c"
+    # Graphite spec: "dark primary button use dark text on light indigo or
+    # a darker indigo fill with white text, verified." Measured both
+    # options against each theme's actual `accent` value rather than
+    # assuming one convention fits both: white-on-DARK.accent is 2.98:1
+    # (fails normal-text 4.5:1); DARK.background-on-DARK.accent is 6.33:1
+    # (passes). White-on-LIGHT.accent is 7.30:1 (passes). So the primary
+    # button's text color is genuinely theme-conditional, not a constant.
+    primary_text = colors.background if colors is DARK else "#FFFFFF"
     app.setStyleSheet(
         f"""
         QMainWindow, QWidget#workspace {{ background: {colors.background}; }}
@@ -98,39 +110,62 @@ def apply_theme(app: QApplication) -> None:
         }}
         QFrame#sidebar {{ background: {colors.sidebar}; border-right: 1px solid {colors.border}; }}
         QFrame[panel="true"] {{
-            background: {colors.panel}; border: 1px solid {colors.border}; border-radius: 9px;
+            background: {colors.panel}; border: 1px solid {colors.border};
+            border-radius: {RADIUS_LARGE}px;
         }}
         QLabel {{ color: {colors.text}; background: transparent; }}
         QLabel[role="muted"] {{ color: {colors.muted}; }}
         QLabel[role="alert"] {{ color: {colors.alert}; }}
         QLabel[role="success"] {{ color: {colors.success}; }}
         QLabel[role="warning"] {{ color: {colors.warning}; }}
+        QLabel[role="active"] {{ color: {colors.info}; }}
         QLabel#pageTitle {{ font-size: 28px; font-weight: 650; }}
         QLabel#sectionTitle, QLabel#brand {{ font-size: 16px; font-weight: 650; }}
+        /* `#compactWidgetWindow` (the real top-level/native window) is
+        deliberately left unstyled here: Qt does not paint a QSS
+        `background` on the same widget that has WA_TranslucentBackground
+        set - verified directly (a minimal reproduction with both on one
+        widget renders fully transparent everywhere, not just the
+        corners). `#widgetSurface`, a plain child filling the window with
+        zero margin, owns the single rounded background/border instead;
+        painting on a *child* widget is unaffected by the top-level's own
+        translucency, and the top-level's genuinely transparent canvas is
+        exactly what shows through the four corners this rounds away -
+        real desktop transparency, not a mismatched opaque fill. */
         QWidget#widgetSurface {{
-            background: {colors.panel}; border: 1px solid {colors.border}; border-radius: 12px;
+            background: {colors.panel}; border: 1px solid {colors.border};
+            border-radius: {RADIUS_LARGE}px;
         }}
         QWidget#widgetHeader {{ background: transparent; }}
         QFrame#widgetDivider {{ background: {colors.border}; max-height: 1px; min-height: 1px; border: 0; }}
-        QLabel#widgetBrand {{ font-size: 13px; font-weight: 800; }}
+        QLabel#widgetBrand {{ font-size: 14px; font-weight: 650; }}
         QLabel#widgetSectionLabel {{
             font-size: 10px; font-weight: 700; letter-spacing: 1px; color: {colors.muted};
         }}
         QToolButton#chromeButton {{
             color: {colors.muted}; background: transparent; border: 1px solid transparent;
-            border-radius: 6px; padding: 3px 7px;
+            border-radius: {RADIUS_SMALL}px; padding: 3px 7px;
         }}
-        QToolButton#chromeButton:hover {{ background: {colors.background}; color: {colors.text}; }}
+        QToolButton#chromeButton:hover {{ background: {colors.elevated}; color: {colors.text}; }}
+        QToolButton#chromeButton:pressed {{ background: {colors.selection}; }}
         QToolButton#chromeButton:checked {{
-            background: {colors.selection}; color: {colors.accent}; border-color: {colors.selection};
+            background: {colors.selection}; color: {colors.accent_text}; border-color: {colors.selection};
         }}
+        QToolButton#launcherTile {{
+            color: {colors.text}; background: {colors.elevated};
+            border: 1px solid {colors.border}; border-radius: {RADIUS_MEDIUM}px;
+            padding: 6px 2px; font-size: 11px;
+        }}
+        QToolButton#launcherTile:hover:enabled {{ background: {colors.selection}; border-color: {colors.accent}; }}
+        QToolButton#launcherTile:pressed:enabled {{ background: {colors.selection}; }}
+        QToolButton#launcherTile:disabled {{ color: {colors.muted}; background: {colors.background}; }}
         QLabel#status {{
-            background: {colors.selection}; color: {colors.text};
-            font-weight: 600; padding: 5px 10px; border-radius: 6px;
+            background: {colors.elevated}; color: {colors.text};
+            font-weight: 600; padding: 5px 10px; border-radius: {RADIUS_SMALL}px;
         }}
-        QLabel#status[role="active"] {{ color: {active_text}; }}
-        QLabel#status[role="success"] {{ color: {pill_success}; }}
-        QLabel#status[role="warning"] {{ color: {pill_warning}; }}
+        QLabel#status[role="active"] {{ color: {colors.info}; }}
+        QLabel#status[role="success"] {{ color: {colors.success}; }}
+        QLabel#status[role="warning"] {{ color: {colors.warning}; }}
         QLabel#status[role="alert"] {{ color: {colors.alert}; }}
         QLabel#status[role="muted"] {{ color: {colors.muted}; background: {colors.background}; }}
         QLabel#profileTag {{
@@ -139,37 +174,40 @@ def apply_theme(app: QApplication) -> None:
             color: {colors.muted};
         }}
         QLabel#profileTag[role="success"] {{ color: {colors.success}; }}
-        QLabel#profileTag[role="active"] {{ color: {active_text}; }}
+        QLabel#profileTag[role="active"] {{ color: {colors.info}; }}
         QLabel#profileTag[role="alert"] {{ color: {colors.alert}; }}
         QListWidget#navigation {{ background: transparent; border: 0; color: {colors.text}; }}
-        QListWidget#navigation::item {{ padding: 9px 10px; border-radius: 6px; margin-bottom: 3px; }}
+        QListWidget#navigation::item {{ padding: 9px 10px; border-radius: {RADIUS_SMALL}px; margin-bottom: 3px; }}
         QListWidget#navigation::item:selected {{
             background: {colors.selection}; color: {colors.text};
         }}
         QListWidget#navigation::item:hover:!selected {{ background: {colors.background}; }}
         QPushButton {{
             color: {colors.text}; background: {colors.panel};
-            border: 1px solid {colors.border}; border-radius: 6px; padding: 6px 13px;
+            border: 1px solid {colors.border}; border-radius: {RADIUS_MEDIUM}px; padding: 6px 13px;
         }}
         QPushButton:hover:enabled {{ background: {colors.selection}; }}
+        QPushButton:pressed:enabled {{ background: {colors.elevated}; }}
         QPushButton#primary {{
-            color: #ffffff; background: {colors.accent}; border-color: {colors.accent};
+            color: {primary_text}; background: {colors.accent}; border-color: {colors.accent};
             font-weight: 600;
         }}
-        QPushButton#primary:hover:enabled {{ background: {colors.accent_hover}; }}
+        QPushButton#primary:hover:enabled {{ background: {colors.accent_hover}; border-color: {colors.accent_hover}; }}
+        QPushButton#primary:pressed:enabled {{ background: {colors.accent_hover}; }}
         QPushButton:focus, QComboBox:focus {{ border: 2px solid {colors.accent}; }}
         QPushButton:disabled, QPushButton#primary:disabled {{
             color: {colors.muted}; background: {colors.background}; border-color: {colors.border};
         }}
         QLineEdit {{
             color: {colors.text}; background: {colors.panel}; border: 1px solid {colors.border};
-            placeholder-text-color: {colors.muted}; border-radius: 6px; padding: 5px 8px;
+            placeholder-text-color: {colors.muted}; border-radius: {RADIUS_MEDIUM}px; padding: 5px 8px;
         }}
         QLineEdit:focus {{ border-color: {colors.accent}; }}
         QComboBox {{
             color: {colors.text}; background: {colors.panel}; border: 1px solid {colors.border};
-            border-radius: 6px; padding: 4px 8px;
+            border-radius: {RADIUS_MEDIUM}px; padding: 4px 8px;
         }}
+        QComboBox:hover {{ border-color: {colors.accent}; }}
         QComboBox:focus {{ border-color: {colors.accent}; }}
         QComboBox::drop-down {{
             subcontrol-origin: padding; subcontrol-position: top right;
@@ -190,14 +228,14 @@ def apply_theme(app: QApplication) -> None:
         }}
         QPushButton#compactButton {{ padding: 4px 8px; font-size: 11.5px; }}
         QPushButton#linkButton {{
-            background: transparent; border: 0; color: {link_color};
+            background: transparent; border: 0; color: {colors.accent_text};
             font-weight: 600; padding: 2px 4px;
         }}
-        QPushButton#linkButton:hover:enabled {{ color: {link_hover}; }}
+        QPushButton#linkButton:hover:enabled {{ color: {colors.accent_hover}; }}
         QPushButton#linkButton:disabled {{ color: {colors.muted}; }}
         QPlainTextEdit#console {{
             color: {colors.console_text}; background: {colors.console};
-            border: 0; border-radius: 6px; padding: 10px;
+            border: 0; border-radius: {RADIUS_MEDIUM}px; padding: 10px;
             selection-background-color: {colors.accent}; selection-color: #ffffff;
         }}
         QTableWidget {{

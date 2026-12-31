@@ -34,6 +34,7 @@ from devflow.persistence.remote_audit import SQLiteRemoteAudit
 from devflow.persistence.widget_state import load_widget_state
 from devflow.presentation.compact_widget import CompactWidget, default_state
 from devflow.presentation.controller import DesktopController
+from devflow.presentation.icons import app_icon
 from devflow.presentation.profile_controller import ProfileController
 from devflow.presentation.profile_recovery import choose_recovery_directory
 from devflow.presentation.remote_controller import RemoteController
@@ -63,6 +64,11 @@ class DevFlowApplication(QApplication):
 def launch() -> int:
     app = DevFlowApplication([])
     app.setApplicationName("DevFlow")
+    # Affects the Dock icon only while this process runs - there is no
+    # .app bundle/Info.plist yet (Phase 5 packaging is still future work),
+    # so this is not a persistently installed icon. See the Graphite
+    # prototype report for this limitation.
+    app.setWindowIcon(app_icon())
     app.setQuitOnLastWindowClosed(False)
     app.styleHints().colorSchemeChanged.connect(lambda _: apply_theme(app))
     apply_theme(app)

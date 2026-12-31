@@ -1,0 +1,17 @@
+# DevFlow Graphite — prototype 1
+Baseline 2468fd3, branch design/graphite-v2, 298 tests. Stage F suspended. References are illustrative, not functional contracts. SVG assets are newly drawn vector interpretations, not exact traced images; verify native rendering and icon packaging. Light palette and precise spacing are proposed implementation defaults.
+
+## Widget geometry
+352×452 expanded, 352×68 collapsed, logical Qt pixels. No resizing or internal scrolling. Suggested expanded vertical budget: header 36, client/Git 76, launchers 54, sync 70, remote 116, footer 36 = 388; remaining 64 for margins and gaps. Adapt within budget without clipping. 12px horizontal padding, 8px group gaps, 4px tight gaps. Footer anchored. No fake controls or blank decorative cards. Collapsed retains client, Git and existing header actions; elide long strings with full tooltip.
+
+## Visual system
+Use tokens.json as semantic palette; validate actual foreground/background pairs (normal text >=4.5:1, meaningful control/icon boundaries >=3:1 where applicable). Dark primary button use dark text on light indigo or a darker indigo fill with white text, verified. Native Qt system font, 12–13px body, 11–12px secondary, 14px semibold header, monospace for technical values where useful. Use consistent 16px outline icons, 24–28px header hit targets, restrained 6–12px corners, no gradients except app icon. Disabled, focus, hover, pressed, selected states distinct. Existing icon helpers preferred. Do not copy third-party logos from mockups; use generic launcher symbols or existing permitted assets.
+
+## Layout and semantics
+Header: mark, DevFlow, pin (keep expanded), collapse, open window. Client selector searchable, one selected client, full list and keyboard support. Git branch/status and refresh. Four equal launcher tiles: PyCharm, TablePlus, Finder, Terminal. Sync: existing action/status/reason, cancellation as already supported; inactive visibly disabled, no fake percentage or fabricated progress. Remote: selected environment and actual state, existing Start/Stop/Restart, Logs/Management, unavailable reason; no invented service controls. Footer History/Settings. Distinguish stale, disconnected, unknown, failure and healthy using text as well as color. Preserve confirmations, context binding and all action enablement. No new workflow capabilities.
+
+## Implementation boundary
+Prototype widget and shared presentation tokens/assets only; full-window layout redesign deferred. Keep existing light/dark theme response and ensure shared styles do not regress other pages. No controller/persistence/execution changes, dependencies, real profile edits, company access, workflow activation, commits or pushes. DEV-026 and other activation blockers remain. Use disposable synthetic profiles. Menu bar template must be monochrome alpha, native template behavior verified; if packaging not supported report limitation rather than alter distribution scope.
+
+## Acceptance
+298 existing behavioral tests plus focused geometry, theme, disabled-state and context tests. Native Cocoa: both modes/themes, long names, remote present/absent, dropdown and keyboard, pin/auto-collapse, cross-app topmost, actual synthetic sync states, all controls visible, no clipping. Verify full-window regression. Run uv sync, pytest, ruff check, ruff format --check, git diff --check. Report contrast, actual vs mocked checks, patch and safe synthetic screenshots if possible. No screen recording permission changes. Stop for manual acceptance.

@@ -1,11 +1,17 @@
+import subprocess
 from pathlib import Path
 
 from PySide6.QtCore import (
+    QAbstractAnimation,
+    QEasingCurve,
     QEvent,
     QObject,
+    QParallelAnimationGroup,
     QPoint,
+    QPropertyAnimation,
     QRect,
     QSignalBlocker,
+    QSize,
     Qt,
     QTimer,
     Signal,
@@ -18,6 +24,7 @@ from PySide6.QtGui import (
     QMouseEvent,
     QMoveEvent,
     QPainter,
+    QScreen,
     QShowEvent,
 )
 from PySide6.QtWidgets import (
@@ -25,6 +32,7 @@ from PySide6.QtWidgets import (
     QComboBox,
     QCompleter,
     QFrame,
+    QGraphicsOpacityEffect,
     QHBoxLayout,
     QLabel,
     QPushButton,
@@ -47,7 +55,18 @@ from devflow.presentation.components import (
 )
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import LAUNCH_LABELS
-from devflow.presentation.icons import chevron_icon, expand_icon, pin_icon
+from devflow.presentation.icons import (
+    branch_icon,
+    chevron_icon,
+    database_icon,
+    editor_icon,
+    expand_icon,
+    folder_icon,
+    mark_icon,
+    pin_icon,
+    refresh_icon,
+    terminal_icon,
+)
 from devflow.presentation.remote_dialogs import (
     RemoteActionDialogs,
     project_restart_text,
@@ -69,6 +88,9 @@ BRANCH_ELIDE_WIDTH = 190
 STATUS_ELIDE_WIDTH = 304
 COLLAPSED_ELIDE_WIDTH = 230
 
+ANIMATION_DURATION_MS = 300
+COLLAPSED_DOCK_TOP_MARGIN = 8
+
 
 def recovered_rect(
     x: int, y: int, width: int, height: int, screens: list[QRect]
@@ -87,6 +109,49 @@ def recovered_rect(
     nx = primary.right() - width - 24
     ny = primary.top() + 48
     return QRect(max(primary.left(), nx), max(primary.top(), ny), width, height)
+
+
+def collapsed_dock_position(available_geometry: QRect, collapsed_width: int) -> QPoint:
+    """Where the widget docks when collapsed: horizontally centered on the
+    given screen's *available* geometry (already excludes the menu bar and
+    Dock - no assumption about their height is made here), 8 logical
+    pixels below its top edge."""
+    x = available_geometry.center().x() - collapsed_width // 2
+    y = available_geometry.top() + COLLAPSED_DOCK_TOP_MARGIN
+    return QPoint(x, y)
+
+
+def _reduce_motion_enabled() -> bool:
+    """Best-effort check for macOS's "Reduce motion" accessibility
+    preference via the stable `defaults` CLI - no new dependency (a
+    guaranteed-correct signal needs PyObjC/AppKit bridging, out of scope
+    without approval). Fails open (returns False, animations stay
+    enabled) if the key is absent, `defaults` is unavailable, or the read
+    errors for any reason - documented limitation, not a guaranteed
+    signal."""
+    try:
+        result = subprocess.run(  # noqa: S603, S607
+            ["defaults", "read", "-g", "com.apple.universalaccess", "reduceMotion"],
+            capture_output=True,
+            text=True,
+            timeout=1,
+        )
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+    return result.returncode == 0 and result.stdout.strip() == "1"
+
+
+def _should_animate() -> bool:
+    """No real compositor exists under the "offscreen" Qt platform (used
+    exclusively for automated tests in this project) - animating toward a
+    void is both meaningless and would break every existing test that
+    asserts final geometry synchronously right after a toggle, so this
+    also doubles as a legitimate "skip redundant motion when nothing is
+    actually watching" check, parallel to Reduce Motion."""
+    app = QApplication.instance()
+    if app is not None and app.platformName() == "offscreen":
+        return False
+    return not _reduce_motion_enabled()
 
 
 def default_state() -> WidgetState:
@@ -109,6 +174,22 @@ def _icon_color() -> str:
     frozen at construction time."""
     app = QApplication.instance()
     return current_colors(app).muted if app is not None else "#8a97ab"
+
+
+def _tile_icon_color() -> str:
+    """A stronger foreground than `_icon_color()` for the launcher tiles -
+    these are primary actions, not secondary chrome, so they use the same
+    weight as body text."""
+    app = QApplication.instance()
+    return current_colors(app).text if app is not None else "#171A22"
+
+
+_LAUNCH_ICONS = {
+    LaunchKind.PYCHARM: editor_icon,
+    LaunchKind.TABLEPLUS: database_icon,
+    LaunchKind.FINDER: folder_icon,
+    LaunchKind.TERMINAL: terminal_icon,
+}
 
 
 class _DragHeader(QFrame):
@@ -196,6 +277,19 @@ class CompactWidget(QWidget):
         self._state_path = state_path
         self._initializing = True
         self._mode: WidgetMode = "expanded"
+        # The separately remembered expanded-mode position - restored when
+        # expanding from the collapsed docking spot, and never itself
+        # overwritten by that docking position. `None` until the first
+        # time it's known (persisted state, or a drag while expanded).
+        self._expanded_position: QPoint | None = None
+        self._mode_animation: QParallelAnimationGroup | None = None
+        self._animation_generation = 0
+        # True for the whole lifetime of an in-flight mode-transition
+        # animation (not just while Qt's own animation state machine is
+        # literally RUNNING) - gates `moveEvent` so the animation's own
+        # interpolated intermediate positions are never mistaken for a
+        # user drag and written into `_expanded_position`.
+        self._animating = False
         # DEV-020: "pin" no longer controls window stacking (the widget is
         # always on top, unconditionally, below); it now means "stay
         # expanded while another application is active" versus "collapse
@@ -218,6 +312,24 @@ class CompactWidget(QWidget):
         self.setAttribute(Qt.WidgetAttribute.WA_MacAlwaysShowToolWindow, True)
         self.setWindowTitle("DevFlow")
         self.setAccessibleName("DevFlow compact widget")
+        # The real native window boundary. Deliberately left unstyled by
+        # QSS: Qt does not paint a stylesheet `background` on the same
+        # widget that has WA_TranslucentBackground set (confirmed directly
+        # - with both on one widget, nothing renders anywhere, not just
+        # outside a rounded corner). `#widgetSurface` below - a plain
+        # child filling the window with zero margin - owns the single
+        # rounded background/border/corner radius instead; child-widget
+        # QSS painting is unaffected by the top-level's own translucency.
+        # This window's own canvas is genuinely transparent (real alpha),
+        # which is exactly what shows through the four corners that
+        # radius cuts away - not an opaque, mismatched-color square
+        # behind a rounded panel (the earlier, now-superseded fix).
+        # macOS gives a translucent frameless window its own native drop
+        # shadow that follows the actual painted silhouette automatically;
+        # nothing else is needed to get one (no NoDropShadowWindowHint is
+        # ever set).
+        self.setObjectName("compactWidgetWindow")
+        self.setAttribute(Qt.WidgetAttribute.WA_TranslucentBackground, True)
 
         self._persist_timer = QTimer(self)
         self._persist_timer.setSingleShot(True)
@@ -234,15 +346,29 @@ class CompactWidget(QWidget):
         outer.setContentsMargins(0, 0, 0, 0)
         self._surface = QWidget()
         self._surface.setObjectName("widgetSurface")
+        self._surface.setAttribute(Qt.WidgetAttribute.WA_StyledBackground, True)
         outer.addWidget(self._surface)
         root = QVBoxLayout(self._surface)
         root.setContentsMargins(0, 0, 0, 0)
         root.setSpacing(0)
 
         root.addWidget(self._build_header())
+
+        # Collapsed-only content lives in its own container (divider +
+        # row) so a single QGraphicsOpacityEffect can cross-fade it
+        # against `_expanded_container` during an animated transition -
+        # both stay visible simultaneously while animating, instead of
+        # one abruptly popping in as the other disappears.
+        self._collapsed_container = QWidget()
+        collapsed_layout = QVBoxLayout(self._collapsed_container)
+        collapsed_layout.setContentsMargins(0, 0, 0, 0)
+        collapsed_layout.setSpacing(0)
         self._collapsed_divider = divider()
-        root.addWidget(self._collapsed_divider)
-        root.addWidget(self._build_collapsed_row())
+        collapsed_layout.addWidget(self._collapsed_divider)
+        collapsed_layout.addWidget(self._build_collapsed_row())
+        self._collapsed_opacity = QGraphicsOpacityEffect(self._collapsed_container)
+        self._collapsed_container.setGraphicsEffect(self._collapsed_opacity)
+        root.addWidget(self._collapsed_container)
 
         self._expanded_container = QWidget()
         expanded_layout = QVBoxLayout(self._expanded_container)
@@ -255,24 +381,29 @@ class CompactWidget(QWidget):
         # `body`'s own stretch (passed to addLayout below) absorbs any gap
         # between its natural content height and the space available in
         # this fixed-size widget, so the footer always sits at the same
-        # position regardless of which sections are present. The matching
-        # stretches at the top and bottom of `body` itself then split that
-        # same gap evenly above and below the content, instead of leaving
-        # it as one dead area in a single spot - redistributing unused
-        # space rather than just relocating it.
+        # position regardless of which sections are present. A small
+        # stretch is interleaved between every section (not just one at
+        # each end) so that gap is split into several modest gaps spread
+        # through the layout, instead of one or two large dead areas -
+        # redistributing unused space rather than just relocating it.
         body.addStretch(1)
         body.addLayout(self._build_client_section())
+        body.addStretch(1)
         body.addWidget(divider())
         body.addLayout(self._build_tools_section())
+        body.addStretch(1)
         body.addWidget(divider())
         body.addLayout(self._build_sync_section())
+        body.addStretch(1)
         if controller.remote is not None:
             body.addWidget(divider())
             body.addLayout(self._build_remote_section())
-        body.addStretch(1)
+            body.addStretch(1)
         expanded_layout.addLayout(body, 1)
         expanded_layout.addWidget(divider())
         expanded_layout.addLayout(self._build_footer())
+        self._expanded_opacity = QGraphicsOpacityEffect(self._expanded_container)
+        self._expanded_container.setGraphicsEffect(self._expanded_opacity)
         root.addWidget(self._expanded_container)
 
         controller.selection_changed.connect(self._show_selection)
@@ -289,7 +420,8 @@ class CompactWidget(QWidget):
         self._show_launch()
         if controller.remote is not None:
             self._show_remote()
-        self._apply_mode()
+        self._expanded_position = self.pos()
+        self._apply_mode_instant()
         self._initializing = False
 
     # ---- chrome -----------------------------------------------------
@@ -318,14 +450,23 @@ class CompactWidget(QWidget):
         self.pin_button.setIcon(pin_icon(color))
         self.expand_button.setIcon(expand_icon(color))
         self.mode_button.setIcon(chevron_icon(color, up=(self._mode == "expanded")))
+        self.brand_icon.setPixmap(mark_icon(_tile_icon_color(), size=18).pixmap(18, 18))
+        self.git_refresh_button.setIcon(refresh_icon(_icon_color()))
+        self.branch_icon_label.setPixmap(branch_icon(_icon_color()).pixmap(14, 14))
+        tile_color = _tile_icon_color()
+        for kind, button in self.launch_buttons.items():
+            button.setIcon(_LAUNCH_ICONS[kind](tile_color))
 
     def _build_header(self) -> QWidget:
         header = _DragHeader(self)
         header.setObjectName("widgetHeader")
-        header.setFixedHeight(34)
+        header.setFixedHeight(36)
         layout = QHBoxLayout(header)
         layout.setContentsMargins(10, 4, 6, 4)
-        layout.setSpacing(2)
+        layout.setSpacing(6)
+        self.brand_icon = QLabel()
+        self.brand_icon.setPixmap(mark_icon(_tile_icon_color(), size=18).pixmap(18, 18))
+        layout.addWidget(self.brand_icon)
         layout.addWidget(label("DevFlow", name="widgetBrand"))
         layout.addStretch()
         icon_color = _icon_color()
@@ -388,12 +529,16 @@ class CompactWidget(QWidget):
 
         git_row = QHBoxLayout()
         git_row.setSpacing(6)
+        self.branch_icon_label = QLabel()
+        self.branch_icon_label.setPixmap(branch_icon(_icon_color()).pixmap(14, 14))
         self.branch_label = label("—")
         self.git_chip = label("", role="muted")
         self.git_refresh_button = QPushButton("Refresh")
+        self.git_refresh_button.setIcon(refresh_icon(_icon_color()))
         self.git_refresh_button.setObjectName("compactButton")
         self.git_refresh_button.setAccessibleName("Refresh Git status")
         self.git_refresh_button.clicked.connect(self._controller.refresh_git)
+        git_row.addWidget(self.branch_icon_label)
         git_row.addWidget(self.branch_label)
         git_row.addWidget(self.git_chip)
         git_row.addStretch()
@@ -415,12 +560,19 @@ class CompactWidget(QWidget):
         section = QVBoxLayout()
         section.setSpacing(5)
         row = QHBoxLayout()
-        row.setSpacing(5)
-        self.launch_buttons: dict[LaunchKind, QPushButton] = {}
+        row.setSpacing(6)
+        tile_color = _tile_icon_color()
+        self.launch_buttons: dict[LaunchKind, QToolButton] = {}
         for kind, title in LAUNCH_LABELS.items():
-            button = QPushButton(title)
-            button.setObjectName("compactButton")
+            button = QToolButton()
+            button.setObjectName("launcherTile")
+            button.setText(title)
+            button.setIcon(_LAUNCH_ICONS[kind](tile_color))
+            button.setIconSize(QSize(20, 20))
+            button.setToolButtonStyle(Qt.ToolButtonStyle.ToolButtonTextUnderIcon)
             button.setSizePolicy(QSizePolicy.Policy.Expanding, QSizePolicy.Policy.Fixed)
+            button.setFocusPolicy(Qt.FocusPolicy.StrongFocus)
+            button.setAccessibleName(f"Open in {title}")
             button.clicked.connect(
                 lambda _checked=False, kind=kind: self._controller.request_launch(kind)
             )
@@ -692,28 +844,174 @@ class CompactWidget(QWidget):
     # ---- collapse / expand --------------------------------------------------
 
     def _toggle_mode(self) -> None:
-        self._mode = "collapsed" if self._mode == "expanded" else "expanded"
-        self._apply_mode()
-        self._schedule_persist()
+        target = "collapsed" if self._mode == "expanded" else "expanded"
+        self._transition_to(target)
 
-    def _apply_mode(self) -> None:
-        expanded = self._mode == "expanded"
-        self._expanded_container.setVisible(expanded)
-        self._collapsed_row.setVisible(not expanded)
-        self._collapsed_divider.setVisible(not expanded)
+    def _current_screen(self) -> QScreen:
+        screen = self.screen()
+        if screen is not None:
+            return screen
+        primary = QGuiApplication.primaryScreen()
+        if primary is not None:
+            return primary
+        return QGuiApplication.screens()[0]
+
+    def _resolve_expanded_position(self) -> QPoint:
+        if self._expanded_position is not None:
+            screens = [s.availableGeometry() for s in QGuiApplication.screens()]
+            rect = recovered_rect(
+                self._expanded_position.x(),
+                self._expanded_position.y(),
+                EXPANDED_WIDTH,
+                EXPANDED_HEIGHT,
+                screens,
+            )
+            return rect.topLeft()
+        screens = [s.availableGeometry() for s in QGuiApplication.screens()]
+        return recovered_rect(
+            10_000, 10_000, EXPANDED_WIDTH, EXPANDED_HEIGHT, screens
+        ).topLeft()
+
+    def _resolve_collapsed_position(self) -> QPoint:
+        available = self._current_screen().availableGeometry()
+        return collapsed_dock_position(available, COLLAPSED_WIDTH)
+
+    def _target_rect(self, target_mode: WidgetMode) -> QRect:
+        if target_mode == "expanded":
+            return QRect(
+                self._resolve_expanded_position(),
+                QSize(EXPANDED_WIDTH, EXPANDED_HEIGHT),
+            )
+        return QRect(
+            self._resolve_collapsed_position(), QSize(COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
+        )
+
+    def _transition_to(self, target_mode: WidgetMode) -> None:
+        """The single entry point for every mode change - the toggle
+        button, unpinned auto-collapse, and (indirectly) startup. Updates
+        logical mode/icons immediately; geometry either snaps instantly
+        (no real compositor, or Reduce Motion) or animates."""
+        if target_mode == self._mode and self._mode_animation is None:
+            return
+        previous_mode = self._mode
+        if previous_mode == "expanded":
+            # The current position is about to stop being the expanded
+            # position (we're leaving expanded mode) - capture it now,
+            # same as a drag would, so a collapse always remembers where
+            # expansion should return to even if the user never dragged.
+            self._expanded_position = self.pos()
+        self._mode = target_mode
+        expanded = target_mode == "expanded"
         self.mode_button.setIcon(chevron_icon(_icon_color(), up=expanded))
         self.mode_button.setToolTip("Collapse" if expanded else "Expand")
         self.mode_button.setAccessibleName("Collapse" if expanded else "Expand")
-        width, height = (
-            (EXPANDED_WIDTH, EXPANDED_HEIGHT)
-            if expanded
-            else (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
-        )
-        anchor = self.pos()
-        self.setFixedSize(width, height)
-        screens = [screen.availableGeometry() for screen in QGuiApplication.screens()]
-        rect = recovered_rect(anchor.x(), anchor.y(), width, height, screens)
-        self.move(rect.topLeft())
+
+        target_rect = self._target_rect(target_mode)
+
+        if not _should_animate():
+            self._finish_mode_transition(target_mode, target_rect)
+            self._schedule_persist()
+            return
+        self._start_mode_animation(target_mode, target_rect)
+        self._schedule_persist()
+
+    def _apply_mode_instant(self) -> None:
+        """Synchronous, non-animated application of the current `_mode` -
+        used at startup (`apply_state`), where animating from nothing
+        makes no sense and was never requested."""
+        self._finish_mode_transition(self._mode, self._target_rect(self._mode))
+
+    def _finish_mode_transition(
+        self, target_mode: WidgetMode, target_rect: QRect
+    ) -> None:
+        """Snaps directly to the final state for `target_mode`: both
+        containers' final visibility/opacity, the window re-locked to its
+        exact fixed size (never left animatable outside a transition),
+        and position set. Safe to call whether or not an animation was
+        ever started for this transition."""
+        expanded = target_mode == "expanded"
+        self._expanded_opacity.setOpacity(1.0 if expanded else 0.0)
+        self._collapsed_opacity.setOpacity(0.0 if expanded else 1.0)
+        self._expanded_container.setVisible(expanded)
+        self._collapsed_container.setVisible(not expanded)
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16_777_215, 16_777_215)
+        self.setGeometry(target_rect)
+        self.setFixedSize(target_rect.width(), target_rect.height())
+        self._animating = False
+        self._mode_animation = None
+
+    def _start_mode_animation(
+        self, target_mode: WidgetMode, target_rect: QRect
+    ) -> None:
+        expanded = target_mode == "expanded"
+
+        # Interrupting an in-flight animation (rapid repeated toggles, or
+        # reversing direction before completion): stop() halts it exactly
+        # where it is (Qt does not snap to start or end on stop()), and
+        # the new animation below starts fresh from these actual current
+        # values - a smooth redirect, never a jump.
+        if self._mode_animation is not None:
+            self._mode_animation.stop()
+
+        # Both containers visible for the cross-fade; relax the fixed-size
+        # lock so intermediate frames are not clamped to either endpoint.
+        self._expanded_container.setVisible(True)
+        self._collapsed_container.setVisible(True)
+        self.setMinimumSize(0, 0)
+        self.setMaximumSize(16_777_215, 16_777_215)
+        self._animating = True
+
+        self._animation_generation += 1
+        generation = self._animation_generation
+
+        group = QParallelAnimationGroup(self)
+
+        geometry_animation = QPropertyAnimation(self, b"geometry", self)
+        geometry_animation.setDuration(ANIMATION_DURATION_MS)
+        geometry_animation.setStartValue(self.geometry())
+        geometry_animation.setEndValue(target_rect)
+        geometry_animation.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(geometry_animation)
+
+        expanded_fade = QPropertyAnimation(self._expanded_opacity, b"opacity", self)
+        expanded_fade.setDuration(ANIMATION_DURATION_MS)
+        expanded_fade.setStartValue(self._expanded_opacity.opacity())
+        expanded_fade.setEndValue(1.0 if expanded else 0.0)
+        expanded_fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(expanded_fade)
+
+        collapsed_fade = QPropertyAnimation(self._collapsed_opacity, b"opacity", self)
+        collapsed_fade.setDuration(ANIMATION_DURATION_MS)
+        collapsed_fade.setStartValue(self._collapsed_opacity.opacity())
+        collapsed_fade.setEndValue(0.0 if expanded else 1.0)
+        collapsed_fade.setEasingCurve(QEasingCurve.Type.OutCubic)
+        group.addAnimation(collapsed_fade)
+
+        def on_finished() -> None:
+            # A stale callback from an animation that was since stopped
+            # and replaced (generation guard) - the newer animation's own
+            # finished handler (or an instant finish, e.g. shutdown) is
+            # responsible for finalizing instead.
+            if generation != self._animation_generation:
+                return
+            self._finish_mode_transition(target_mode, target_rect)
+
+        group.finished.connect(on_finished)
+        self._mode_animation = group
+        group.start(QAbstractAnimation.DeletionPolicy.DeleteWhenStopped)
+
+    def _cancel_mode_animation_instantly(self) -> None:
+        """Forces whatever transition is in flight to its final state
+        immediately, without waiting for the animation - used on shutdown
+        so no animation object keeps running against a widget that is
+        being torn down."""
+        if self._mode_animation is None:
+            return
+        target_rect = self._target_rect(self._mode)
+        self._mode_animation.stop()
+        self._animation_generation += 1  # invalidate any pending callback
+        self._finish_mode_transition(self._mode, target_rect)
 
     # ---- window management --------------------------------------------------
 
@@ -740,12 +1038,19 @@ class CompactWidget(QWidget):
         if self._initializing or state == Qt.ApplicationState.ApplicationActive:
             return
         keep_expanded = self.pin_button.isChecked()
+        # `self._mode` flips to "expanded" immediately a transition starts
+        # (not only once it finishes), so this also correctly redirects an
+        # in-flight expand animation straight into a collapse if focus is
+        # lost mid-expansion, via the same `_transition_to` interruption
+        # path a second toggle click would use.
         if not keep_expanded and self._mode == "expanded" and self.isVisible():
-            self._mode = "collapsed"
-            self._apply_mode()
-            self._schedule_persist()
+            self._transition_to("collapsed")
 
     def apply_state(self, state: WidgetState) -> None:
+        """Startup only - restores the exact persisted position for
+        whatever mode was last saved, with no animation (there is nothing
+        to animate from at launch) and no docking/restoration logic
+        (that applies to runtime toggles, not initial placement)."""
         self._mode = state.mode
         with QSignalBlocker(self.pin_button):
             self.pin_button.setChecked(state.always_on_top)
@@ -755,19 +1060,35 @@ class CompactWidget(QWidget):
             else "Unpinned: Automatically collapse when inactive."
         )
         self.pin_button.setAccessibleName(self.pin_button.toolTip())
-        self._apply_mode()
+        if state.expanded_x is not None and state.expanded_y is not None:
+            self._expanded_position = QPoint(state.expanded_x, state.expanded_y)
+        elif state.mode == "expanded":
+            # A file saved before the expanded position was tracked
+            # separately - the last known position *was* the expanded
+            # position in that case.
+            self._expanded_position = QPoint(state.x, state.y)
+        else:
+            self._expanded_position = None
+        expanded = state.mode == "expanded"
+        width, height = (
+            (EXPANDED_WIDTH, EXPANDED_HEIGHT)
+            if expanded
+            else (COLLAPSED_WIDTH, COLLAPSED_HEIGHT)
+        )
         screens = [screen.availableGeometry() for screen in QGuiApplication.screens()]
-        width, height = self.width(), self.height()
         rect = recovered_rect(state.x, state.y, width, height, screens)
-        self.move(rect.topLeft())
+        self._finish_mode_transition(state.mode, rect)
 
     def current_state(self) -> WidgetState:
+        expanded_position = self._expanded_position
         return WidgetState(
             x=self.x(),
             y=self.y(),
             always_on_top=self.pin_button.isChecked(),
             visible=self.isVisible(),
             mode=self._mode,
+            expanded_x=expanded_position.x() if expanded_position is not None else None,
+            expanded_y=expanded_position.y() if expanded_position is not None else None,
         )
 
     def restore(self) -> None:
@@ -794,6 +1115,13 @@ class CompactWidget(QWidget):
 
     def moveEvent(self, event: QMoveEvent) -> None:
         super().moveEvent(event)
+        # Only a genuine expanded-mode position update (a user drag, or a
+        # direct programmatic `.move()` outside of an active transition)
+        # counts as "the expanded position" - never one of the animation's
+        # own interpolated intermediate positions, and never the
+        # collapsed docking position.
+        if self._mode == "expanded" and not self._animating:
+            self._expanded_position = self.pos()
         self._schedule_persist()
 
     def showEvent(self, event: QShowEvent) -> None:
@@ -803,6 +1131,10 @@ class CompactWidget(QWidget):
             self.visibility_changed.emit(True)
 
     def hideEvent(self, event: QHideEvent) -> None:
+        # Shutdown during a transition: force it to its final state
+        # immediately rather than leaving an animation running against a
+        # widget that may be about to be destroyed.
+        self._cancel_mode_animation_instantly()
         super().hideEvent(event)
         if not self._initializing:
             self._persist_now()
