@@ -6,7 +6,6 @@ from PySide6.QtWidgets import QApplication
 # Graphite spacing/radius scale (graphite-kit/tokens.json: spacing, radius).
 PAGE_MARGIN = 24
 SECTION_GAP = 16
-PANEL_PADDING = 16
 RADIUS_SMALL = 6
 RADIUS_MEDIUM = 8
 RADIUS_LARGE = 12
@@ -129,19 +128,6 @@ def apply_theme(app: QApplication) -> None:
             background: transparent; border: 0;
         }}
         QFrame#sidebar {{ background: {colors.sidebar}; border-right: 1px solid {colors.border}; }}
-        /* Stage N.4: dropped the 1px border full-window pages previously
-        drew around every panel() group - "card-heavy" was explicit
-        feedback. The background-tint-against-page step (panel vs
-        background/sidebar) now carries all the grouping on its own,
-        matching the compact widget's own N.1/N.2 direction ("hierarchy
-        via whitespace/background, not borders"). `#widgetSurface` below
-        (the compact widget's own surface) is untouched - a different
-        rule, deliberately kept as-is per Stage N.4's restriction against
-        changing the accepted N.2 widget. */
-        QFrame[panel="true"] {{
-            background: {colors.panel}; border: 0;
-            border-radius: {RADIUS_LARGE}px;
-        }}
         QLabel {{ color: {colors.text}; background: transparent; }}
         QLabel[role="muted"] {{ color: {colors.muted}; }}
         QLabel[role="alert"] {{ color: {colors.alert}; }}
@@ -242,6 +228,19 @@ def apply_theme(app: QApplication) -> None:
         QPushButton#primary:pressed:enabled {{ background: {colors.accent_hover}; }}
         QPushButton:focus, QComboBox:focus {{ border: 2px solid {colors.accent}; }}
         QPushButton:disabled, QPushButton#primary:disabled {{
+            color: {colors.muted}; background: {colors.background}; border-color: {colors.border};
+        }}
+        /* Stage N.5: destructive actions (data loss - e.g. removing
+        Compose volumes) and unknown-outcome acknowledgements must read
+        as visually distinct from an ordinary action, not just be gated
+        behind a confirmation dialog - text/border tint only, never the
+        sole signal (the button's own label already states the action in
+        words). */
+        QPushButton#danger {{ color: {colors.alert}; border-color: {colors.alert}; }}
+        QPushButton#danger:hover:enabled {{ background: {colors.alert}; color: {colors.background}; }}
+        QPushButton#caution {{ color: {colors.warning}; border-color: {colors.warning}; }}
+        QPushButton#caution:hover:enabled {{ background: {colors.warning}; color: {colors.background}; }}
+        QPushButton#danger:disabled, QPushButton#caution:disabled {{
             color: {colors.muted}; background: {colors.background}; border-color: {colors.border};
         }}
         QLineEdit {{

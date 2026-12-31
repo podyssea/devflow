@@ -24,11 +24,11 @@ from PySide6.QtWidgets import (
 from devflow.domain.remote import ConnectionState, ContainerAction, OperationStatus
 from devflow.presentation.components import (
     connection_status,
+    divider,
     label,
     page,
-    panel,
-    set_status_pill,
-    status_pill,
+    set_status_dot,
+    status_dot,
 )
 from devflow.presentation.remote_controller import RemoteController
 from devflow.presentation.remote_dialogs import (
@@ -89,20 +89,22 @@ class ContainersPage(QWidget):
         self._dialogs = RemoteActionDialogs()
         self._rendered = None
         content = wrap_page(self, "Containers")
-        card, body = panel()
+
+        # ---- connection context (open, no card) ----------------------
         header = QHBoxLayout()
         self.target = label("", name="sectionTitle", wrap=True)
-        self.state_pill = status_pill()
         header.addWidget(self.target, 1)
-        header.addWidget(self.state_pill)
-        body.addLayout(header)
+        content.addLayout(header)
+        self.state_dot = status_dot()
+        content.addWidget(self.state_dot)
         self.summary = label("", role="muted", wrap=True)
         self.message = label("", role="alert", wrap=True)
         self.message.hide()
         for widget in (self.summary, self.message):
-            body.addWidget(widget)
+            content.addWidget(widget)
 
         actions = QHBoxLayout()
+        actions.setSpacing(8)
         self.connect_button = QPushButton("Connect & refresh")
         self.connect_button.clicked.connect(remote.refresh)
         self.disconnect_button = QPushButton("Disconnect")
@@ -116,11 +118,11 @@ class ContainersPage(QWidget):
         ):
             actions.addWidget(button)
         actions.addStretch()
-        body.addLayout(actions)
-        content.addWidget(card)
+        content.addLayout(actions)
+        content.addWidget(divider())
 
-        services, grid = panel()
-        grid.addWidget(label("Compose services", name="sectionTitle"))
+        # ---- Compose services inventory + lifecycle controls ----------
+        content.addWidget(label("Compose Services", name="sectionTitle"))
         self.table = QTableWidget(0, 3)
         self.table.setHorizontalHeaderLabels(("Service", "Container", "State / Health"))
         for index in range(3):
@@ -133,18 +135,25 @@ class ContainersPage(QWidget):
         self.table.setAlternatingRowColors(True)
         self.table.setAccessibleName("Compose services and container instances")
         self.table.itemSelectionChanged.connect(self.update_view)
-        grid.addWidget(self.table, 1)
+        content.addWidget(self.table, 1)
         self.scope = label(
             "Select a container row to choose its Compose service.",
             role="muted",
             wrap=True,
         )
-        grid.addWidget(self.scope)
+        content.addWidget(self.scope)
         self.action_reason = label("", role="muted", wrap=True)
         self.action_reason.hide()
-        grid.addWidget(self.action_reason)
+        content.addWidget(self.action_reason)
+
+        # Start/Stop/Restart stay three separate, independent commands -
+        # visually grouped by proximity alone (one row, compact spacing),
+        # never a checkable/exclusive group that would behave like a
+        # persistent segmented selection.
         service_actions = QHBoxLayout()
+        service_actions.setSpacing(8)
         project_actions = QHBoxLayout()
+        project_actions.setSpacing(8)
         self._service_buttons: list[QPushButton] = []
         self._project_buttons: list[QPushButton] = []
         for action in (
@@ -174,18 +183,30 @@ class ContainersPage(QWidget):
         self._project_buttons.append(self.restart_project)
         project_actions.addWidget(self.restart_project)
         service_actions.addStretch()
+        project_actions.addStretch()
+        # Destructive (data loss) and unknown-outcome-acknowledgement
+        # actions get both a distinct visual role (theme.py's #danger/
+        # #caution rules) and their own row - five buttons on one row
+        # overflowed the page's content width at the supported minimum
+        # window size (confirmed directly), and they are semantically
+        # different from the three ordinary lifecycle actions above
+        # (conditional, higher-stakes) anyway.
+        risk_actions = QHBoxLayout()
+        risk_actions.setSpacing(8)
         self.remove = QPushButton("Remove project volumes…")
+        self.remove.setObjectName("danger")
         self.remove.clicked.connect(
             lambda: self._request(ContainerAction.REMOVE_VOLUMES)
         )
-        project_actions.addWidget(self.remove)
+        risk_actions.addWidget(self.remove)
         self.ack = QPushButton("Acknowledge unknown outcome…")
+        self.ack.setObjectName("caution")
         self.ack.clicked.connect(self._acknowledge)
-        project_actions.addWidget(self.ack)
-        project_actions.addStretch()
-        grid.addLayout(service_actions)
-        grid.addLayout(project_actions)
-        content.addWidget(services, 1)
+        risk_actions.addWidget(self.ack)
+        risk_actions.addStretch()
+        content.addLayout(service_actions)
+        content.addLayout(project_actions)
+        content.addLayout(risk_actions)
         remote.changed.connect(self.update_view)
         self.update_view()
 
@@ -255,10 +276,10 @@ class ContainersPage(QWidget):
             target.description if target else "No SSH target configured"
         )
         if target is None:
-            set_status_pill(self.state_pill, "Not configured", "muted")
+            set_status_dot(self.state_dot, "Not configured", "muted")
         else:
             role, text = connection_status(state, freshness)
-            set_status_pill(self.state_pill, text, role)
+            set_status_dot(self.state_dot, text, role)
         if snapshot:
             running = {
                 item.service for item in snapshot.instances if item.state == "running"
@@ -400,41 +421,47 @@ class LogsPage(QWidget):
         self._rendered = None
         self._traces = ()
         content = wrap_page(self, "Logs")
-        card, body = panel()
         header = QHBoxLayout()
         self.target = label("", name="sectionTitle", wrap=True)
-        self.state_pill = status_pill()
         header.addWidget(self.target, 1)
-        header.addWidget(self.state_pill)
-        body.addLayout(header)
-        tools = QHBoxLayout()
+        content.addLayout(header)
+        self.state_dot = status_dot()
+        content.addWidget(self.state_dot)
+
+        # Compact toolbar: two short rows rather than one wide one - all
+        # six controls side by side overflowed the page's content width
+        # at the supported minimum window size, forcing a horizontal
+        # scrollbar (confirmed directly; same reasoning that already
+        # grouped the Settings page's profile buttons into two rows).
+        scope_row = QHBoxLayout()
+        scope_row.setSpacing(8)
         self.services = QComboBox()
         self.services.setAccessibleName("Compose log scope")
         self.services.currentIndexChanged.connect(self._select_scope)
         self.start = QPushButton("Start stream")
         self.stop = QPushButton("Stop stream")
+        for widget in (self.services, self.start, self.stop):
+            scope_row.addWidget(widget)
+        scope_row.addStretch()
+        content.addLayout(scope_row)
+
+        utility_row = QHBoxLayout()
+        utility_row.setSpacing(8)
         self.clear = QPushButton("Clear local")
         self.copy = QPushButton("Copy selection")
         self.follow = QCheckBox("Auto-scroll")
         self.follow.setChecked(True)
-        for widget in (
-            self.services,
-            self.start,
-            self.stop,
-            self.clear,
-            self.copy,
-            self.follow,
-        ):
-            tools.addWidget(widget)
-        tools.addStretch()
-        body.addLayout(tools)
+        for widget in (self.clear, self.copy, self.follow):
+            utility_row.addWidget(widget)
+        utility_row.addStretch()
+        content.addLayout(utility_row)
         self.search = QLineEdit()
         self.search.setPlaceholderText("Search buffered output")
         self.search.setAccessibleName("Search buffered logs")
         self.search.textChanged.connect(self.update_view)
-        body.addWidget(self.search)
+        content.addWidget(self.search)
         self.notice = label("", role="muted", wrap=True)
-        body.addWidget(self.notice)
+        content.addWidget(self.notice)
         self.output = QPlainTextEdit()
         self.output.setReadOnly(True)
         self.output.setObjectName("console")
@@ -443,20 +470,22 @@ class LogsPage(QWidget):
         )
         self.output.setAccessibleName("Redacted remote logs")
         self._highlighter = LogHighlighter(self.output.document())
-        body.addWidget(self.output, 1)
-        content.addWidget(card, 2)
+        # The live stream is the dominant element on this page ("maximise
+        # available log output space") - a 3:1 stretch ratio against the
+        # traceback detail below it, both now living in one open layout
+        # instead of two separately-carded columns.
+        content.addWidget(self.output, 3)
+        content.addWidget(divider())
 
-        errors, detail = panel()
+        content.addWidget(label("Python Tracebacks", name="sectionTitle"))
         self.exceptions = QComboBox()
         self.exceptions.setAccessibleName("Detected Python exceptions")
-        detail.addWidget(label("Python tracebacks", name="sectionTitle"))
-        detail.addWidget(self.exceptions)
+        content.addWidget(self.exceptions)
         self.trace = QPlainTextEdit()
         self.trace.setReadOnly(True)
         self.trace.setObjectName("console")
         self.trace.setAccessibleName("Python traceback details")
-        detail.addWidget(self.trace, 1)
-        content.addWidget(errors, 1)
+        content.addWidget(self.trace, 1)
         self.start.clicked.connect(remote.start_logs)
         self.stop.clicked.connect(lambda: remote.stop_logs())
         self.copy.clicked.connect(self.output.copy)
@@ -491,11 +520,11 @@ class LogsPage(QWidget):
             remote.target.description if remote.target else "No SSH target configured"
         )
         if remote.target is None:
-            set_status_pill(self.state_pill, "Not configured", "muted")
+            set_status_dot(self.state_dot, "Not configured", "muted")
         else:
             freshness = remote.service.freshness(remote.target)
             role, text = connection_status(remote.state, freshness)
-            set_status_pill(self.state_pill, text, role)
+            set_status_dot(self.state_dot, text, role)
         snapshot = remote.service.snapshots.get(remote.target)
         services = snapshot.services if snapshot else ()
         if self._services != services or (

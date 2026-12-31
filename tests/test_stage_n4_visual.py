@@ -136,15 +136,15 @@ def test_text_and_muted_clear_contrast_against_the_new_sidebar(colors) -> None:
 
 
 # ---- panel borders: removed for full-window pages, untouched for N.2 -----
-
-
-def test_full_window_panels_have_no_border(qt_loop: QEventLoop) -> None:
-    app = QApplication.instance()
-    apply_theme(app)
-    sheet = app.styleSheet()
-    rule_start = sheet.index('QFrame[panel="true"]')
-    rule = sheet[rule_start : rule_start + 200]
-    assert "border: 0" in rule
+#
+# The `QFrame[panel="true"]` rule this originally guarded ("border: 0, not
+# the 1px border every full-window page used to draw") was removed
+# entirely in Stage N.5, once the last page still using the shared
+# `panel()` component (Containers/Logs/History/Settings) was redesigned
+# off it - there is no longer a `panel()` property-based rule to check at
+# all. `test_stage_n5_visual.py::test_no_page_anywhere_uses_the_retired_panel_component`
+# supersedes this with a stronger guarantee (the component itself no
+# longer exists, not just that its border is 0).
 
 
 def test_compact_widget_surface_still_has_its_own_border(qt_loop: QEventLoop) -> None:

@@ -11,7 +11,7 @@ from PySide6.QtWidgets import (
 
 from devflow.domain.remote import ConnectionState
 from devflow.domain.runs import RunStatus
-from devflow.presentation.theme import PAGE_MARGIN, PANEL_PADDING, SECTION_GAP
+from devflow.presentation.theme import PAGE_MARGIN, SECTION_GAP
 
 
 def label(
@@ -39,17 +39,6 @@ def page(title: str) -> tuple[QWidget, QVBoxLayout]:
     scroll.setFrameShape(QFrame.Shape.NoFrame)
     scroll.setWidget(inner)
     return scroll, layout
-
-
-def panel() -> tuple[QFrame, QVBoxLayout]:
-    widget = QFrame()
-    widget.setProperty("panel", True)
-    layout = QVBoxLayout(widget)
-    layout.setContentsMargins(
-        PANEL_PADDING, PANEL_PADDING, PANEL_PADDING, PANEL_PADDING
-    )
-    layout.setSpacing(12)
-    return widget, layout
 
 
 def divider() -> QFrame:

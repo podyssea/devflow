@@ -17,7 +17,7 @@ from PySide6.QtWidgets import (
 )
 
 from devflow.persistence.profiles import ProfileEntry
-from devflow.presentation.components import label, panel
+from devflow.presentation.components import label
 from devflow.presentation.profile_controller import ProfileController
 
 _PROFILE_ID_ROLE = Qt.ItemDataRole.UserRole
@@ -45,10 +45,9 @@ class ProfilePanel(QWidget):
     def __init__(self, profiles: ProfileController) -> None:
         super().__init__()
         self._profiles = profiles
-        outer = QVBoxLayout(self)
-        outer.setContentsMargins(0, 0, 0, 0)
-        card, layout = panel()
-        outer.addWidget(card)
+        layout = QVBoxLayout(self)
+        layout.setContentsMargins(0, 0, 0, 0)
+        layout.setSpacing(8)
         layout.addWidget(label("Profiles", name="sectionTitle"))
 
         self.current_label = label("", wrap=True)
