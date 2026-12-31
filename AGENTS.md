@@ -10,6 +10,15 @@ Read the [product scope](PRODUCT.md), [architecture](ARCHITECTURE.md), and [road
 - Make project and server paths, commands, scripts, URLs, and connection settings configurable. Keep workflow definitions in configuration and implement supported step types in code.
 - Handle failures explicitly. Give asynchronous operations clear timeout, cancellation, and cleanup behavior. Keep the Qt thread free of blocking I/O.
 
+## Agent division of responsibilities
+
+DevFlow development is split across two agents, coordinated by the developer:
+
+- **Claude Code**: application development, implementation, testing, documentation, and approved local commits. Does not perform remote Git operations (push, pull, fetch-and-merge, remote reconciliation) — those are out of scope even when a task would otherwise call for them, unless the developer explicitly authorizes one for that specific action.
+- **Codex**: GitHub operations, remote reconciliation, and pushes, run under the developer's own GitHub credentials, only when the developer explicitly authorizes them.
+
+The developer coordinates the handoff between the two. Repository changes made by Codex under the developer's authorization are expected and legitimate, including when they touch files or history a given session's own instructions would otherwise restrict (for example, pushing to `master`). If Claude Code observes repository state it did not itself produce (new commits, a merge, a changed remote ref), report it and ask the developer to confirm what happened rather than treating it as unauthorized or reverting it.
+
 ## Security and development boundaries
 
 - Use macOS Keychain for credentials. Configuration may contain credential references, never passwords, database credentials, or SSH private key material. Redact sensitive details from output before displaying or persisting it and keep secrets out of diagnostics and test fixtures.

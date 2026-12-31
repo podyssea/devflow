@@ -108,35 +108,35 @@ def two_client_configuration() -> tuple[
         "username": "fixture",
         "known_hosts": "known_hosts",
     }
-    nullpoint_env = Environment(
+    example_client_env = Environment(
         id="development",
         name="Development",
         sync_workflow="sync",
         ssh=SSHSettings(**shared_ssh),
         compose=ComposeSettings(
-            directory="/opt/development/Nullpoint_Demo/docker",
+            directory="/opt/development/ExampleClient/docker",
             files=("docker-compose.yml",),
-            project_name="nullpoint",
+            project_name="example_client",
         ),
         logs=LogSettings(),
     )
-    tiomarkets_env = Environment(
+    second_client_env = Environment(
         id="development",
         name="Development",
         sync_workflow="sync",
         ssh=SSHSettings(**shared_ssh),
         compose=ComposeSettings(
-            directory="/opt/development/Tiomarkets/docker",
+            directory="/opt/development/SecondClient/docker",
             files=("docker-compose.yml",),
-            project_name="tiomarkets",
+            project_name="second_client",
         ),
         logs=LogSettings(),
     )
-    nullpoint = Project(
-        id="nullpoint-demo", name="Nullpoint Demo", environments=(nullpoint_env,)
+    example_client = Project(
+        id="example-client", name="ExampleClient", environments=(example_client_env,)
     )
-    tiomarkets = Project(
-        id="tiomarkets", name="Tiomarkets", environments=(tiomarkets_env,)
+    second_client = Project(
+        id="second_client", name="SecondClient", environments=(second_client_env,)
     )
     workflow = Workflow(
         id="sync",
@@ -147,16 +147,18 @@ def two_client_configuration() -> tuple[
         },
     )
     config = Configuration(
-        schema_version=1, projects=(nullpoint, tiomarkets), workflows=(workflow,)
+        schema_version=1,
+        projects=(example_client, second_client),
+        workflows=(workflow,),
     )
-    return config, nullpoint, nullpoint_env, tiomarkets, tiomarkets_env
+    return config, example_client, example_client_env, second_client, second_client_env
 
 
 def test_switching_clients_cannot_redirect_a_prepared_or_confirmed_operation(
     qt_loop: QEventLoop, tmp_path: Path
 ) -> None:
     async def check() -> None:
-        config, nullpoint, nullpoint_env, tiomarkets, tiomarkets_env = (
+        config, example_client, example_client_env, second_client, second_client_env = (
             two_client_configuration()
         )
         transport, provider, audit = Transport(), Provider(), Audit()
@@ -164,23 +166,24 @@ def test_switching_clients_cannot_redirect_a_prepared_or_confirmed_operation(
         await service.initialize()
         remote = RemoteController(service, tmp_path)
 
-        remote.select(config, nullpoint, nullpoint_env)
-        nullpoint_target = remote.target
-        assert nullpoint_target is not None and nullpoint_target.project_id == (
-            "nullpoint-demo"
+        remote.select(config, example_client, example_client_env)
+        example_client_target = remote.target
+        assert (
+            example_client_target is not None
+            and example_client_target.project_id == ("example-client")
         )
         remote.refresh()
         await asyncio.sleep(0.05)
-        assert remote.service.snapshots.get(nullpoint_target) is not None
+        assert remote.service.snapshots.get(example_client_target) is not None
 
         mutation = remote.prepare(ContainerAction.RESTART, "api")
-        assert mutation is not None and mutation.target == nullpoint_target
+        assert mutation is not None and mutation.target == example_client_target
 
         # Switch to the other client before the prepared action is started.
-        remote.select(config, tiomarkets, tiomarkets_env)
-        tiomarkets_target = remote.target
-        assert tiomarkets_target != nullpoint_target
-        assert tiomarkets_target.project_id == "tiomarkets"
+        remote.select(config, second_client, second_client_env)
+        second_client_target = remote.target
+        assert second_client_target != example_client_target
+        assert second_client_target.project_id == "second_client"
 
         # Starting the stale, first client's mutation must be rejected, not
         # redirected onto the now-selected second client.
@@ -192,7 +195,7 @@ def test_switching_clients_cannot_redirect_a_prepared_or_confirmed_operation(
         # Likewise, acknowledging a receipt bound to the previous client must
         # be rejected while the second client is selected, and the unresolved
         # outcome must remain blocking the first client afterwards.
-        remote.select(config, nullpoint, nullpoint_env)
+        remote.select(config, example_client, example_client_env)
         remote.refresh()
         await asyncio.sleep(0.05)
         second_mutation = remote.prepare(ContainerAction.RESTART, "api")
@@ -206,14 +209,14 @@ def test_switching_clients_cannot_redirect_a_prepared_or_confirmed_operation(
         remote.refresh()
         await asyncio.sleep(0.05)
         receipt = remote.prepare_acknowledgement()
-        assert receipt is not None and receipt.target == nullpoint_target
+        assert receipt is not None and receipt.target == example_client_target
 
-        remote.select(config, tiomarkets, tiomarkets_env)
+        remote.select(config, second_client, second_client_env)
         remote.acknowledge(receipt)
         await asyncio.sleep(0.05)
 
-        remote.select(config, nullpoint, nullpoint_env)
-        assert remote.service.unresolved(nullpoint_target) is not None
+        remote.select(config, example_client, example_client_env)
+        assert remote.service.unresolved(example_client_target) is not None
 
         await service.shutdown()
 
@@ -224,7 +227,7 @@ def test_switching_clients_clears_logs_and_rejects_late_records(
     qt_loop: QEventLoop, tmp_path: Path
 ) -> None:
     async def check() -> None:
-        config, nullpoint, nullpoint_env, tiomarkets, tiomarkets_env = (
+        config, example_client, example_client_env, second_client, second_client_env = (
             two_client_configuration()
         )
         transport, provider, audit = Transport(), Provider(), Audit()
@@ -232,7 +235,7 @@ def test_switching_clients_clears_logs_and_rejects_late_records(
         await service.initialize()
         remote = RemoteController(service, tmp_path)
 
-        remote.select(config, nullpoint, nullpoint_env)
+        remote.select(config, example_client, example_client_env)
         remote.refresh()
         await asyncio.sleep(0.05)
         remote.start_logs()
@@ -242,7 +245,7 @@ def test_switching_clients_clears_logs_and_rejects_late_records(
 
         # Switching the selected client must stop and discard the previous
         # client's log stream rather than let it keep publishing.
-        remote.select(config, tiomarkets, tiomarkets_env)
+        remote.select(config, second_client, second_client_env)
         assert remote.log is None
         assert first_subscription.accepting is False
         from devflow.domain.remote import LogRecord

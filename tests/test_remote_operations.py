@@ -263,41 +263,41 @@ def test_two_clients_sharing_one_ssh_host_stay_fully_isolated() -> None:
         audit = Audit()
         service = RemoteService(transport, provider, provider, audit)
         await service.initialize()
-        nullpoint = target(
-            project="nullpoint-demo",
+        example_client = target(
+            project="example-client",
             env="development",
-            compose_project="nullpoint",
+            compose_project="example_client",
             hostname="shared.example",
-            directory="/opt/development/Nullpoint_Demo/docker",
+            directory="/opt/development/ExampleClient/docker",
         )
-        tiomarkets = target(
-            project="tiomarkets",
+        second_client = target(
+            project="second_client",
             env="development",
-            compose_project="tiomarkets",
+            compose_project="second_client",
             hostname="shared.example",
-            directory="/opt/development/Tiomarkets/docker",
+            directory="/opt/development/SecondClient/docker",
         )
-        assert nullpoint != tiomarkets
-        assert nullpoint.endpoint == tiomarkets.endpoint
-        service.configure({nullpoint, tiomarkets})
-        await service.refresh(nullpoint)
-        await service.refresh(tiomarkets)
+        assert example_client != second_client
+        assert example_client.endpoint == second_client.endpoint
+        service.configure({example_client, second_client})
+        await service.refresh(example_client)
+        await service.refresh(second_client)
 
         operation = service.start(
-            service.prepare(nullpoint, ContainerAction.RESTART, "api")
+            service.prepare(example_client, ContainerAction.RESTART, "api")
         )
         await provider.started.wait()
-        assert service.is_busy(tiomarkets) is False
+        assert service.is_busy(second_client) is False
         # Preparing an action for the other client must not raise or be
         # redirected to the in-flight operation on the first client.
-        service.prepare(tiomarkets, ContainerAction.STOP, "api")
+        service.prepare(second_client, ContainerAction.STOP, "api")
         provider.finish.set()
         await finish(service)
         assert operation.status is OperationStatus.COMPLETED
-        assert provider.mutations == [(nullpoint, ContainerAction.RESTART, "api")]
+        assert provider.mutations == [(example_client, ContainerAction.RESTART, "api")]
 
         # Cached status is kept per client, not per SSH endpoint.
-        assert service.snapshots[nullpoint] is not service.snapshots[tiomarkets]
+        assert service.snapshots[example_client] is not service.snapshots[second_client]
         await service.shutdown()
 
     asyncio.run(check())
@@ -316,8 +316,8 @@ def test_misconfigured_clients_pointing_at_the_same_remote_directory_still_confl
         audit = Audit()
         service = RemoteService(transport, provider, provider, audit)
         await service.initialize()
-        first = target(project="nullpoint-demo", compose_project="nullpoint")
-        other = target(project="tiomarkets", compose_project="tiomarkets")
+        first = target(project="example-client", compose_project="example_client")
+        other = target(project="second_client", compose_project="second_client")
         service.configure({first, other})
         await service.refresh(first)
         await service.refresh(other)
@@ -350,7 +350,7 @@ def test_delayed_connection_for_a_switched_away_client_is_rejected_not_cached() 
         provider = Provider()
         service = RemoteService(transport, provider, provider, Audit())
         await service.initialize()
-        item = target(project="tiomarkets", compose_project="tiomarkets")
+        item = target(project="second_client", compose_project="second_client")
         service.configure({item})
         refresh_task = asyncio.create_task(service.refresh(item))
         await asyncio.sleep(0)

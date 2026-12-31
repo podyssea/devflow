@@ -1,6 +1,6 @@
 # Proposed Phase 3.1E real environment adoption plan
 
-Phase 3.1C verified one Tiomarkets Compose configuration against Docker 20.10.17 and standalone Compose 1.23.1. Phase 3.1D verified combined log observation and project restart with synthetic Compose targets. Every live stage below requires authorization for its own access and actions.
+Phase 3.1C verified one SecondClient Compose configuration against Docker 20.10.17 and standalone Compose 1.23.1. Phase 3.1D verified combined log observation and project restart with synthetic Compose targets. Every live stage below requires authorization for its own access and actions.
 
 | Stage | Procedure | Acceptance criteria |
 | --- | --- | --- |

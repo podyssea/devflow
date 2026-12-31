@@ -2,7 +2,7 @@
 
 ## Local profile
 
-The dedicated profile is under `~/Library/Application Support/DevFlow Nullpoint Demo/`. Its directory mode is 0700, and the YAML and public trust file are mode 0600. The profile is outside the DevFlow repository. The pre-existing 19-client YAML and trust file were verified byte-for-byte, with identical modes, before and after setup. Real project paths and endpoints are kept in the private profile. The companion YAML in this deliverable uses placeholders.
+The dedicated profile is under `~/Library/Application Support/DevFlow ExampleClient/`. Its directory mode is 0700, and the YAML and public trust file are mode 0600. The profile is outside the DevFlow repository. The pre-existing 19-client YAML and trust file were verified byte-for-byte, with identical modes, before and after setup. Real project paths and endpoints are kept in the private profile. The companion YAML in this deliverable uses placeholders.
 
 The profile contains one project and one development environment. The recorded launcher requests confirmed that PyCharm, Finder, and Terminal receive the approved project directory, while TablePlus receives an app-only request. A recording browser handler received the configured management URL. These checks opened no external app or URL. No Compose settings were saved.
 
@@ -20,7 +20,7 @@ No applicable authentication or routing override was found in the OpenSSH config
 
 | Gap | Current behavior and consequence |
 | --- | --- |
-| Legacy Compose status | Earlier read-only observation reported Compose 1.23.1, project docker, and service tiomarkets. That version did not advertise the all-container option used by DevFlow's fallback. Plain ps -q with field-limited inspect worked during that check. The current version, daemon, project, effective files, and services still need verification. |
+| Legacy Compose status | Earlier read-only observation reported Compose 1.23.1, project docker, and service second_client. That version did not advertise the all-container option used by DevFlow's fallback. Plain ps -q with field-limited inspect worked during that check. The current version, daemon, project, effective files, and services still need verification. |
 | Combined service logs | DevFlow follows a single Compose service. Combined output would need an optional service selection with the omitted-service form of Compose logs. Cancelling log observation must continue to leave containers running. |
 | Project-wide restart | The existing restart action addresses one Compose service and its replicas. It does not expose a project-wide restart action. A config edit may require the developer's separately managed restart. Normal code sync stays independent of lifecycle operations. |
 
