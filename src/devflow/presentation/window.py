@@ -127,6 +127,7 @@ class MainWindow(QMainWindow):
         self.dashboard.environment_selected.connect(controller.select_environment)
         self.dashboard.run_requested.connect(self.request_sync)
         self.dashboard.cancel_requested.connect(controller.cancel_sync)
+        self.dashboard.acknowledge_sync_requested.connect(controller.acknowledge_sync)
         self.dashboard.git_requested.connect(controller.refresh_git)
         self.dashboard.launch_requested.connect(controller.request_launch)
         self.settings.reload_requested.connect(controller.load_configuration)

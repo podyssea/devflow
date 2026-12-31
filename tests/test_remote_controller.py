@@ -77,6 +77,12 @@ class Provider:
             "fixture-daemon",
         )
 
+    async def foreign_running_containers(self, target, connection) -> tuple:
+        return ()
+
+    async def conflicting_networks(self, target, connection) -> tuple:
+        return ()
+
     async def mutate(
         self, target, connection, action, service, *, expected_daemon=None
     ) -> None:
@@ -117,6 +123,7 @@ def two_client_configuration() -> tuple[
             directory="/opt/development/ExampleClient/docker",
             files=("docker-compose.yml",),
             project_name="example_client",
+            mutations_active=True,
         ),
         logs=LogSettings(),
     )
@@ -129,6 +136,7 @@ def two_client_configuration() -> tuple[
             directory="/opt/development/SecondClient/docker",
             files=("docker-compose.yml",),
             project_name="second_client",
+            mutations_active=True,
         ),
         logs=LogSettings(),
     )

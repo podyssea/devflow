@@ -98,6 +98,7 @@ def launch() -> int:
                 YamlConfiguration(directory / "config.yaml"),
                 SQLiteRunHistory(directory / "history.sqlite3"),
                 LocalSyncWorkflow(AsyncLocalCommand()),
+                FileMutationGuard(registry_path.parent),
             )
             tools = DeveloperTools(LocalGitStatus(), MacOSLauncher(), directory)
             loop = QEventLoop(app)

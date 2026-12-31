@@ -3,18 +3,20 @@ from collections.abc import Callable, Iterator
 from pathlib import Path
 
 import pytest
-from PySide6.QtWidgets import QApplication
+from PySide6.QtWidgets import QApplication, QMessageBox
 from qasync import QEventLoop
 
 from devflow.application.developer_tools import DeveloperTools
-from devflow.application.sync import SyncService
-from devflow.domain.configuration import LocalCommand
+from devflow.application.sync import SyncService, SyncTarget
+from devflow.domain.configuration import LocalCommand, Workflow, WorkflowStep
+from devflow.domain.remote import ComposeSettings, SSHSettings
 from devflow.domain.runs import RunStatus
 from devflow.integrations.contracts import CommandResult, CommandStatus, OutputSink
 from devflow.integrations.desktop_contracts import GitStatus, LaunchRequest
 from devflow.persistence.configuration import YamlConfiguration
 from devflow.persistence.history import SQLiteRunHistory
 from devflow.presentation.controller import DesktopController
+from devflow.presentation.sync_dialog import sync_confirmation_text
 from devflow.presentation.tray import MenuBar
 from devflow.presentation.window import MainWindow
 from devflow.workflows.local_sync import LocalSyncWorkflow
@@ -366,3 +368,139 @@ def test_git_refresh_debounces_and_discards_stale_results(
         await asyncio.wait_for(controller.stopped.wait(), 2)
 
     qt_loop.run_until_complete(test())
+
+
+def test_dashboard_surfaces_and_acknowledges_an_uncertain_sync_outcome(
+    qt_loop: QEventLoop, tmp_path: Path
+) -> None:
+    """Functional recovery interface: an uncertain outcome from a
+    destructive sync is clearly displayed with the affected client and
+    workflow, blocks a repeat sync, and the Dashboard's own Acknowledge
+    action - not a bypass of SyncService's own verification - clears it."""
+    from devflow.persistence.configuration import YamlConfiguration
+    from devflow.persistence.history import SQLiteRunHistory
+    from devflow.workflows.local_sync import LocalSyncWorkflow
+
+    class RunningThenCancelled:
+        def __init__(self) -> None:
+            self.running = asyncio.Event()
+
+        async def execute(self, command, *, directory, cancel, output) -> CommandResult:
+            self.running.set()
+            await cancel.wait()
+            return CommandResult(CommandStatus.CANCELLED)
+
+    async def test() -> None:
+        config_path = tmp_path / "config.yaml"
+        config_path.write_text(
+            EXAMPLE.read_text().replace(
+                "name: Simulate sync\n    active: true",
+                "name: Simulate sync\n    active: true\n    destructive: true",
+                1,
+            )
+        )
+        executor = RunningThenCancelled()
+        sync = SyncService(
+            YamlConfiguration(config_path),
+            SQLiteRunHistory(tmp_path / "history.sqlite3"),
+            LocalSyncWorkflow(executor),
+        )
+        controller = DesktopController(
+            sync, DeveloperTools(DeferredGit(), FakeLauncher(), tmp_path)
+        )
+        window = MainWindow(controller)
+        window.show()
+        controller.load_configuration()
+        await until(lambda: controller.can_run)
+
+        # Not yet visible - nothing uncertain yet.
+        assert not window.dashboard.uncertain_dot.isVisible()
+        assert not window.dashboard.acknowledge_sync_button.isVisible()
+
+        # The workflow is destructive, so this routes through the same
+        # confirmation dialog a real user would see - confirming it rather
+        # than bypassing straight to `controller.start_sync` keeps the test
+        # faithful to the actual Dashboard-triggered path.
+        window.dashboard.run_requested.emit()
+        await until(lambda: window._sync_confirmation.active)
+        window._sync_confirmation._dialog.done(QMessageBox.StandardButton.Yes)
+        await asyncio.wait_for(executor.running.wait(), 2)
+        controller.cancel_sync()
+        await until(lambda: controller.run is None or not controller.can_cancel)
+        await until(lambda: window.dashboard.uncertain_dot.isVisible())
+
+        assert window.dashboard.acknowledge_sync_button.isVisible()
+        assert "studio" in window.dashboard.uncertain_detail.text()
+        assert controller.pending_sync_acknowledgement() is not None
+
+        # Blocked until acknowledged - the UI never bypasses this, even
+        # after the user re-confirms the destructive-sync dialog.
+        window.dashboard.run_requested.emit()
+        await until(lambda: window._sync_confirmation.active)
+        window._sync_confirmation._dialog.done(QMessageBox.StandardButton.Yes)
+        await asyncio.sleep(0.05)
+        assert "uncertain outcome" in controller.message
+
+        window.dashboard.acknowledge_sync_button.click()
+        await until(lambda: controller.pending_sync_acknowledgement() is None)
+        await until(lambda: not window.dashboard.uncertain_dot.isVisible())
+        assert "Acknowledgement saved" in controller.message
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(test())
+
+
+def test_sync_confirmation_names_client_directory_and_remote_destination(
+    tmp_path: Path,
+) -> None:
+    """The destructive-sync confirmation must let the user recognise
+    exactly what is about to run: which client, which local directory,
+    and which remote host/path it affects - not just the workflow's
+    display name."""
+
+    class FakeSync:
+        configuration_path = tmp_path / "config.yaml"
+
+    class FakeController:
+        target_label = "ExampleClient / Development"
+        sync = FakeSync()
+
+    workflow = Workflow(
+        id="example-client-sync",
+        name="ExampleClient development sync",
+        destructive=True,
+        active=True,
+        step=WorkflowStep(
+            type="local_command",
+            command=LocalCommand(
+                executable="./dev_syncer.sh",
+                args=("developer",),
+                working_directory="/home/developer/projects/ExampleClient",
+                timeout_seconds=300,
+            ),
+        ),
+    )
+    target = SyncTarget(
+        project_id="example_client",
+        environment_id="development",
+        workflow=workflow,
+        ssh=SSHSettings(
+            hostname="dev.example.test",
+            username="developer",
+            known_hosts="known_hosts",
+        ),
+        compose=ComposeSettings(
+            directory="/opt/development/ExampleClient/docker",
+            files=("docker-compose.yml",),
+            project_name="example_client",
+        ),
+    )
+
+    text = sync_confirmation_text(FakeController(), target)
+
+    assert "ExampleClient / Development" in text
+    assert "/home/developer/projects/ExampleClient" in text
+    assert "developer@dev.example.test" in text
+    assert "/opt/development/ExampleClient/docker" in text

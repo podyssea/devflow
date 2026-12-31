@@ -92,6 +92,12 @@ class ComposeSettings(RemoteConfig):
         str, StringConstraints(pattern=r"^[a-z0-9][a-z0-9_-]{0,62}$")
     ]
     allow_volume_removal: Annotated[bool, Field(strict=True)] = False
+    # Missing/omitted defaults to False, exactly like Workflow.active - a
+    # configuration written before this field existed loads the same way,
+    # with every environment's remote mutations defaulting to inactive.
+    # SSH connection, status observation, and log streaming are NOT
+    # gated by this - only Start/Stop/Restart/Remove-volumes dispatch.
+    mutations_active: Annotated[bool, Field(strict=True)] = False
 
     @field_validator("directory", "binary")
     @classmethod
@@ -235,6 +241,28 @@ class UnresolvedOperation:
                     and target.endpoint == self.endpoint
                     and target.compose_route == self.route
                 )
+            )
+        )
+
+    def conflicts_with_operation(self, other: "UnresolvedOperation") -> bool:
+        """Symmetric form of `conflicts_with()` for comparing two pending
+        operations directly rather than an operation against a live
+        `RemoteTarget` - used where no `RemoteTarget` exists at all (a
+        local sync workflow has no SSH/Compose settings of its own, only
+        a project/environment identity, optionally enriched with its
+        environment's own compose identity when configured). An empty
+        `compose_project` on either side never counts as a match, so two
+        otherwise-unrelated unconfigured operations are not treated as
+        conflicting merely because both left it blank."""
+        return bool(
+            (self.compose_project and self.compose_project == other.compose_project)
+            or (self.project_id, self.environment_id)
+            == (other.project_id, other.environment_id)
+            or (
+                self.route is not None
+                and other.route is not None
+                and self.endpoint == other.endpoint
+                and self.route == other.route
             )
         )
 

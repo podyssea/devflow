@@ -1,7 +1,26 @@
 from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
+from devflow.application.sync import SyncTarget
 from devflow.presentation.controller import DesktopController
+
+
+def sync_confirmation_text(controller: DesktopController, target: SyncTarget) -> str:
+    """The client, local working directory and remote destination this
+    destructive sync affects - so confirming it is an informed decision,
+    not just naming the workflow."""
+    command = target.workflow.step.command
+    directory = command.directory_relative_to(controller.sync.configuration_path.parent)
+    lines = [
+        f"Run {target.workflow.name} for {controller.target_label}?",
+        f"Working directory: {directory}",
+    ]
+    if target.ssh is not None:
+        destination = f"{target.ssh.username}@{target.ssh.hostname}"
+        if target.compose is not None:
+            destination += f":{target.compose.directory}"
+        lines.append(f"Remote destination: {destination}")
+    return "\n".join(lines)
 
 
 class SyncConfirmation:
@@ -32,7 +51,7 @@ class SyncConfirmation:
         self._dialog = dialog
         dialog.setWindowTitle("Confirm destructive sync")
         dialog.setTextFormat(Qt.TextFormat.PlainText)
-        dialog.setText(f"Run {target.workflow.name} for {controller.target_label}?")
+        dialog.setText(sync_confirmation_text(controller, target))
         dialog.setStandardButtons(
             QMessageBox.StandardButton.Yes | QMessageBox.StandardButton.No
         )

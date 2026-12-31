@@ -37,6 +37,7 @@ def target(
     compose_project: str = "demo",
     hostname: str = "127.0.0.1",
     directory: str = "/fixtures/dev's project",
+    mutations_active: bool = True,
 ) -> RemoteTarget:
     return RemoteTarget(
         project,
@@ -48,6 +49,7 @@ def target(
             directory=directory,
             files=("one.yaml", "with spaces.yaml"),
             project_name=compose_project,
+            mutations_active=mutations_active,
             allow_volume_removal=removal,
         ),
         LogSettings(),
@@ -60,13 +62,25 @@ class CapturedConnection:
     def __init__(self) -> None:
         self.commands: list[tuple[str, bool]] = []
         self.status_output = b""
+        self.running_containers_output = b""
+        self.config_output = b"services:\n  api:\n    image: demo\n"
+        self.networks_output = b""
+        self.remaining_containers_output = b""
 
     async def capture(self, command: str, *, mutation: bool = False) -> bytes:
         self.commands.append((command, mutation))
+        if command.startswith("docker ps --filter status=running"):
+            return self.running_containers_output
+        if command.startswith("docker ps --all"):
+            return self.remaining_containers_output
+        if command.startswith("docker network ls -q"):
+            return self.networks_output
         if command.endswith("ps --help"):
             return b"Options:\n  -a, --all       Show all\n      --format string   Format output\n"
         if command.endswith("config --services"):
             return b"api\nworker\n"
+        if command.endswith("config"):
+            return self.config_output
         if command.endswith("ps --all --format json"):
             return self.status_output
         return b""
@@ -131,6 +145,86 @@ def test_compose_quoting_status_replicas_and_lifecycle() -> None:
     asyncio.run(check())
 
 
+def test_foreign_running_containers_established_by_labels_not_names() -> None:
+    """Ownership is established the same way Compose itself does - the
+    project and config_files labels - not image or service names, which
+    could coincidentally match. A container with no labels, or labels
+    that only partially match, is reported as foreign: ownership could
+    not be reliably established, so this fails closed rather than
+    assuming it is safe."""
+
+    async def check() -> None:
+        item = target()  # project "demo", directory "/fixtures/dev's project"
+        own_files = (
+            "/fixtures/dev's project/one.yaml,/fixtures/dev's project/with spaces.yaml"
+        )
+        connection = CapturedConnection()
+        connection.running_containers_output = "\n".join(
+            [
+                f"own1\tproject_app_1\tdemo\t{own_files}",  # genuinely ours
+                "foreign1\tsecond_client_app_1\tdocker\t/opt/development/SecondClient/docker/docker-compose.yml",
+                "foreign2\tunlabeled_container\t\t",  # no labels at all - ambiguous
+                "foreign3\tcoincidental_name\tdemo\t/unrelated/path/docker-compose.yml",  # project matches, config_files does not
+            ]
+        ).encode()
+        provider = DockerCompose()
+        foreign = await provider.foreign_running_containers(item, connection)
+        assert foreign == (
+            "second_client_app_1",
+            "unlabeled_container",
+            "coincidental_name",
+        )
+
+    asyncio.run(check())
+
+
+def test_conflicting_networks_detected_by_subnet_not_owned_by_this_project() -> None:
+    """A retained network from another client can block (or silently
+    attach to) this client's Start even with no container running at all
+    - detected by comparing this project's own declared subnet against
+    every existing network's subnet, the same ownership labels used for
+    containers (not name, which could coincidentally collide, as it did
+    here with SecondClient' pre-existing network)."""
+
+    async def check() -> None:
+        item = target()  # project "demo"
+        connection = CapturedConnection()
+        connection.config_output = (
+            b"networks:\n  network_demo:\n    ipam:\n      config:\n"
+            b"        - subnet: 172.28.100.0/24\n"
+        )
+        connection.networks_output = "\n".join(
+            [
+                "demo_network_demo\tdemo\t172.28.100.0/24",  # genuinely ours
+                "docker_network_demo\tdocker\t172.28.100.0/24",  # foreign, same subnet
+                "unrelated_bridge\t\t172.20.0.0/16",  # foreign, different subnet - fine
+            ]
+        ).encode()
+        provider = DockerCompose()
+        conflicting = await provider.conflicting_networks(item, connection)
+        assert conflicting == ("docker_network_demo",)
+
+    asyncio.run(check())
+
+
+def test_conflicting_networks_is_a_noop_when_nothing_is_declared() -> None:
+    """Short-circuits cleanly (no network inventory query at all) when
+    the project's own compose config declares no subnet."""
+
+    async def check() -> None:
+        item = target()
+        connection = CapturedConnection()
+        connection.config_output = b"services:\n  api:\n    image: demo\n"
+        provider = DockerCompose()
+        conflicting = await provider.conflicting_networks(item, connection)
+        assert conflicting == ()
+        assert not any(
+            cmd.startswith("docker network ls") for cmd, _ in connection.commands
+        )
+
+    asyncio.run(check())
+
+
 class Transport:
     def __init__(self) -> None:
         self.connection = CapturedConnection()
@@ -169,9 +263,21 @@ class Provider:
         self.log_started = asyncio.Event()
         self.log_closed = asyncio.Event()
         self.mutations: list[tuple[RemoteTarget, ContainerAction, str | None]] = []
+        self.foreign: tuple[str, ...] = ()
+        self.conflicting: tuple[str, ...] = ()
+        self.remaining: tuple[str, ...] = ()
 
     async def status(self, target, connection) -> Snapshot:
         return Snapshot(("api",), (), datetime.now(UTC), "fixture-daemon")
+
+    async def foreign_running_containers(self, target, connection) -> tuple[str, ...]:
+        return self.foreign
+
+    async def conflicting_networks(self, target, connection) -> tuple[str, ...]:
+        return self.conflicting
+
+    async def remaining_project_containers(self, target, connection) -> tuple[str, ...]:
+        return self.remaining
 
     async def mutate(
         self, target, connection, action, service, *, expected_daemon=None
@@ -401,6 +507,57 @@ def test_confirmation_is_target_bound_single_use_and_audited() -> None:
     asyncio.run(check())
 
 
+def test_remove_volumes_verifies_resources_actually_released() -> None:
+    """A successful dispatch alone is not proof the resources are gone -
+    verified with a fresh, read-only observation immediately after."""
+
+    async def check() -> None:
+        transport, audit, provider = Transport(), Audit(), Provider()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target(removal=True)
+        service.configure({item})
+        await service.refresh(item)
+        request = service.prepare(item, ContainerAction.REMOVE_VOLUMES, None)
+        token = service.confirm_removal(request)
+        provider.finish.set()
+        operation = service.start(request, token)
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+        assert operation.diagnostic == ""
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_remove_volumes_reports_incomplete_release_instead_of_hiding_it() -> None:
+    """If a container for this project is still observed after a
+    "successful" removal, this is reported, not silently treated as a
+    clean outcome - and nothing is automatically cleaned up further."""
+
+    async def check() -> None:
+        transport, audit, provider = Transport(), Audit(), Provider()
+        provider.remaining = ("demo_api_1",)
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target(removal=True)
+        service.configure({item})
+        await service.refresh(item)
+        request = service.prepare(item, ContainerAction.REMOVE_VOLUMES, None)
+        token = service.confirm_removal(request)
+        provider.finish.set()
+        operation = service.start(request, token)
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+        assert "still present after removal" in operation.diagnostic
+        assert "demo_api_1" not in operation.diagnostic  # count only, no raw detail
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
 def test_shutdown_waits_for_active_operation_and_log_subscription() -> None:
     async def check() -> None:
         transport, provider, audit = Transport(), Provider(), Audit()
@@ -600,6 +757,206 @@ def test_guard_defaults_to_in_process_only_when_none_is_wired(tmp_path: Path) ->
     asyncio.run(check())
 
 
+# ---- single-running-client model -----------------------------------------------
+
+
+def test_project_start_blocked_by_a_foreign_running_container() -> None:
+    """A fresh, verified observation immediately before dispatch - not the
+    target's own cached snapshot - catches another client's deployment
+    still occupying the shared host. Nothing is dispatched: the operation
+    fails cleanly (not UNKNOWN), since the real mutate() was never
+    called."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        provider.foreign = ("second_client_app_1",)
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.START, None))
+        await finish(service)
+        assert operation.status is OperationStatus.FAILED
+        assert "Another client appears to be running" in operation.diagnostic
+        assert provider.mutations == []  # never actually dispatched
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_project_start_proceeds_when_nothing_foreign_is_running() -> None:
+    """The control case: an idle shared host (no foreign containers) does
+    not block a project-level Start."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.START, None))
+        await provider.started.wait()
+        provider.finish.set()
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+        assert provider.mutations == [(item, ContainerAction.START, None)]
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_service_level_start_is_also_subject_to_the_foreign_check() -> None:
+    """Extended per Stage F follow-up: every action capable of starting a
+    stopped container - project-level AND service-level Start, plus
+    Restart/Restart-project - gets the fresh foreign-container check, not
+    only a project-level Start."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        provider.foreign = ("second_client_app_1",)
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.START, "api"))
+        await finish(service)
+        assert operation.status is OperationStatus.FAILED
+        assert "Another client appears to be running" in operation.diagnostic
+        assert provider.mutations == []
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_service_level_start_proceeds_when_nothing_foreign_is_running() -> None:
+    """The control case for the above."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.START, "api"))
+        await provider.started.wait()
+        provider.finish.set()
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_restart_is_also_subject_to_the_foreign_check() -> None:
+    """Restart can start an already-stopped container, so it needs the
+    same fresh observation as Start."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        provider.foreign = ("second_client_app_1",)
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.RESTART, "api"))
+        await finish(service)
+        assert operation.status is OperationStatus.FAILED
+        assert "Another client appears to be running" in operation.diagnostic
+        assert provider.mutations == []
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_stop_is_not_subject_to_the_foreign_check() -> None:
+    """Stop can never start a container, so it is correctly exempt from
+    this check - the fixture's `foreign` value is deliberately ignored."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        provider.foreign = ("second_client_app_1",)
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.STOP, "api"))
+        await provider.started.wait()
+        provider.finish.set()
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+# ---- explicit remote mutation activation gate ---------------------------------
+
+
+def test_inactive_compose_mutations_are_rejected_service_wide() -> None:
+    """ComposeSettings.mutations_active defaults to False (missing/omitted
+    activation settings default to disabled) and gates every mutating
+    action at the service layer - SSH connection, status, and logs are
+    unaffected, since none of them call prepare()."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target(mutations_active=False)
+        service.configure({item})
+        await service.refresh(item)  # status/refresh unaffected by the gate
+
+        with pytest.raises(RemoteError, match="not yet activated"):
+            service.prepare(item, ContainerAction.START, None)
+        with pytest.raises(RemoteError, match="not yet activated"):
+            service.prepare(item, ContainerAction.STOP, "api")
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
+def test_active_compose_mutations_proceed_normally() -> None:
+    """The gate does not interfere with a correctly-activated environment -
+    this is the control case for the test above."""
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        service = RemoteService(transport, provider, provider, audit)
+        await service.initialize()
+        item = target(mutations_active=True)
+        service.configure({item})
+        await service.refresh(item)
+
+        operation = service.start(service.prepare(item, ContainerAction.STOP, "api"))
+        await provider.started.wait()
+        provider.finish.set()
+        await finish(service)
+        assert operation.status is OperationStatus.COMPLETED
+
+        await service.shutdown()
+
+    asyncio.run(check())
+
+
 # ---- durable pending-operation record (Stage F follow-up) --------------------
 
 
@@ -780,10 +1137,10 @@ def test_start_fails_closed_and_releases_the_live_guard_if_registration_fails(
         await service.refresh(item)
         mutation = service.prepare(item, ContainerAction.RESTART, "api")
 
-        def failing_register(operation: UnresolvedOperation) -> None:
+        def failing_register(operation: UnresolvedOperation):
             raise RemoteError("disk full (synthetic)")
 
-        monkeypatch.setattr(guard, "register", failing_register)
+        monkeypatch.setattr(guard, "register_if_no_conflict", failing_register)
         with pytest.raises(RemoteError, match="disk full"):
             service.start(mutation)
         assert service.active is False  # no Operation was created at all
@@ -852,6 +1209,51 @@ def test_pending_store_is_race_free_under_truly_concurrent_registration(
         assert guard.find_conflict(item) is not None, (
             f"lost a concurrent write for {item}"
         )
+
+
+def test_register_if_no_conflict_is_atomic_under_genuine_concurrency(
+    tmp_path: Path,
+) -> None:
+    """A separate find_conflict() followed by a separate register() call
+    has a race window: two callers could both pass the check before
+    either has registered anything, letting both through. Fires many
+    genuinely concurrent attempts to register conflicting operations for
+    the identical target and confirms exactly one ever wins, regardless
+    of thread scheduling - proving register_if_no_conflict's single
+    locked transaction, not merely asserting it from reading the code."""
+    import threading
+
+    guard = FileMutationGuard(tmp_path / "shared-guard")
+    item = target()
+    winners: list[str] = []
+    lock = threading.Lock()
+
+    def attempt(operation_id: str) -> None:
+        candidate = UnresolvedOperation(
+            operation_id,
+            item.project_id,
+            item.environment_id,
+            item.endpoint,
+            item.compose.project_name,
+            None,
+            "restart",
+            None,
+            item.compose_route,
+            None,
+        )
+        if guard.register_if_no_conflict(candidate) is None:
+            with lock:
+                winners.append(operation_id)
+
+    threads = [
+        threading.Thread(target=attempt, args=(f"attempt-{i}",)) for i in range(20)
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    assert len(winners) == 1, f"expected exactly one winner, got {winners}"
 
 
 def test_corrupt_pending_store_fails_closed_for_every_check(tmp_path: Path) -> None:
@@ -1643,3 +2045,37 @@ def test_cancelled_subscription_rejects_late_records_after_scope_switch() -> Non
         await service.shutdown()
 
     asyncio.run(check())
+
+
+def test_remove_volumes_confirmation_identifies_client_and_affected_resources() -> None:
+    """Understandable as a normal end-of-session action (frames it against
+    the user's own `docker-compose down -v` habit) while still naming the
+    destructive consequence and listing exactly what this client's
+    observed services/containers are, not a generic warning alone."""
+    from devflow.application.remote import Mutation
+    from devflow.presentation.remote_dialogs import remove_volumes_text
+
+    item = target()
+    mutation = Mutation(
+        item, "fixture-host", ContainerAction.REMOVE_VOLUMES, None, None
+    )
+    snapshot = Snapshot(
+        ("api", "worker"),
+        (
+            Instance("api", "demo-api-1", "running", container_id="c1"),
+            Instance("worker", "demo-worker-1", "exited", container_id="c2"),
+        ),
+        datetime.now(UTC),
+        "fixture-daemon",
+    )
+
+    text = remove_volumes_text(mutation, snapshot)
+    assert "docker-compose down -v" in text
+    assert "api" in text and "worker" in text
+    assert "demo-api-1" in text and "demo-worker-1" in text
+    assert "another client" in text
+    assert "may permanently erase" in text
+
+    # Without a snapshot (e.g. not yet refreshed), it still identifies the
+    # client and stays destructive, just without a resource list.
+    assert "may permanently erase" in remove_volumes_text(mutation)

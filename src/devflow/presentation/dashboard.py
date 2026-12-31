@@ -100,6 +100,7 @@ class Dashboard(QWidget):
     environment_selected = Signal(str)
     run_requested = Signal()
     cancel_requested = Signal()
+    acknowledge_sync_requested = Signal(object)
     git_requested = Signal()
     launch_requested = Signal(object)
 
@@ -239,6 +240,25 @@ class Dashboard(QWidget):
         )
         self.message.hide()
         sync_section.addWidget(self.message)
+        # An uncertain outcome from a destructive sync (DevFlow itself
+        # terminated the process, or it exited nonzero, after the
+        # remote-affecting step may have already started) needs the same
+        # explicit, reviewed acknowledgement a remote operation's unknown
+        # outcome already does - hidden entirely unless one is pending.
+        uncertain_row = QHBoxLayout()
+        uncertain_row.setSpacing(10)
+        self.uncertain_dot = status_dot("Uncertain outcome", "warning")
+        self.uncertain_dot.hide()
+        self.acknowledge_sync_button = QPushButton("Acknowledge…")
+        self.acknowledge_sync_button.setObjectName("caution")
+        self.acknowledge_sync_button.hide()
+        uncertain_row.addWidget(self.uncertain_dot)
+        uncertain_row.addWidget(self.acknowledge_sync_button)
+        uncertain_row.addStretch()
+        sync_section.addLayout(uncertain_row)
+        self.uncertain_detail = label("", role="muted", wrap=True)
+        self.uncertain_detail.hide()
+        sync_section.addWidget(self.uncertain_detail)
         content.addLayout(sync_section)
         content.addWidget(divider())
 
@@ -299,10 +319,16 @@ class Dashboard(QWidget):
         self.environment.currentIndexChanged.connect(self._environment_selected)
         self.run_button.clicked.connect(self.run_requested.emit)
         self.cancel_button.clicked.connect(self.cancel_requested.emit)
+        self._pending_uncertain_run: object | None = None
+        self.acknowledge_sync_button.clicked.connect(self._request_sync_acknowledgement)
 
         app = QApplication.instance()
         if app is not None:
             app.styleHints().colorSchemeChanged.connect(self._refresh_icon_colors)
+
+    def _request_sync_acknowledgement(self) -> None:
+        if self._pending_uncertain_run is not None:
+            self.acknowledge_sync_requested.emit(self._pending_uncertain_run)
 
     def _refresh_icon_colors(self) -> None:
         """Git refresh, the branch glyph, and the four launcher icons are
@@ -392,8 +418,25 @@ class Dashboard(QWidget):
         message = controller.message
         if not message and controller.run and not controller.run_error:
             message = controller.run.run.diagnostic or ""
+        if not message and controller.sync.guard_error:
+            # A resolved run's own guard record failed to clear - the run
+            # itself is fine, but this target may now be wrongly blocked
+            # until DevFlow restarts (see the implementation report).
+            message = controller.sync.guard_error
         self.message.setText(message)
         self.message.setVisible(bool(message))
+        pending = controller.pending_sync_acknowledgement()
+        self._pending_uncertain_run = pending
+        self.uncertain_dot.setVisible(pending is not None)
+        self.acknowledge_sync_button.setVisible(pending is not None)
+        self.uncertain_detail.setVisible(pending is not None)
+        if pending is not None:
+            self.uncertain_detail.setText(
+                f"{pending.workflow_id} for {pending.project_id}/{pending.environment_id} "
+                "did not reach a confirmed outcome. DevFlow cannot establish whether "
+                "its remote effect completed - independently verify before "
+                "acknowledging. New syncs for this client are blocked until then."
+            )
         self.show_launch(controller)
 
     def show_git(self, controller: DesktopController) -> None:

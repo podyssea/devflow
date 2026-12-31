@@ -46,6 +46,7 @@ def log_target(executable: str) -> RemoteTarget:
             directory="/fixture",
             files=("compose.yaml",),
             project_name="demo",
+            mutations_active=True,
         ),
         LogSettings(tail=12),
     )

@@ -393,6 +393,164 @@ class DockerCompose:
                 ) from None
             raise
 
+    async def foreign_running_containers(
+        self, target: RemoteTarget, connection: RemoteConnection
+    ) -> tuple[str, ...]:
+        """Names of currently-running containers on this daemon that do
+        not reliably belong to `target`'s own Compose project - a fresh,
+        system-wide observation (not the target's own cached snapshot,
+        which only ever looked at its own project). Used as a pre-flight
+        check before a project-level Start, in an environment where only
+        one client's containers are expected to run at a time: anything
+        foreign found this way means another client's deployment is still
+        occupying the shared host.
+
+        Ownership is established the same way Compose itself does - the
+        `com.docker.compose.project` and `com.docker.compose.project.
+        config_files` labels - not by image or service name, which could
+        coincidentally match. A running container with no such labels, or
+        with labels that do not clearly match `target`, is reported as
+        foreign: ownership could not be reliably established for it, and
+        this check fails closed rather than assuming it is safe.
+        """
+        settings = target.compose
+        if settings is None:
+            return ()
+        own_config_files = ",".join(
+            str(PurePosixPath(settings.directory) / file) for file in settings.files
+        )
+        raw = await connection.capture(
+            'docker ps --filter status=running --format "{{.ID}}\t{{.Names}}\t'
+            '{{.Label \\"com.docker.compose.project\\"}}\t'
+            '{{.Label \\"com.docker.compose.project.config_files\\"}}"'
+        )
+        try:
+            lines = raw.decode("ascii").splitlines()
+        except UnicodeError:
+            raise RemoteError(
+                "Could not interpret the running-container inventory."
+            ) from None
+        foreign = []
+        for line in lines:
+            if not line.strip():
+                continue
+            fields = line.split("\t")
+            if len(fields) != 4:
+                raise RemoteError(
+                    "Could not interpret the running-container inventory."
+                )
+            _container_id, name, project_label, config_files_label = fields
+            owned = (
+                project_label == settings.project_name
+                and bool(config_files_label)
+                and own_config_files in config_files_label
+            )
+            if not owned:
+                foreign.append(name)
+        return tuple(foreign)
+
+    async def remaining_project_containers(
+        self, target: RemoteTarget, connection: RemoteConnection
+    ) -> tuple[str, ...]:
+        """Names of any containers - running or stopped - still labelled
+        as belonging to `target`'s own project, by the same labels
+        `foreign_running_containers` uses to establish ownership. Used
+        after a successful volume-removal dispatch to verify the
+        resources it was supposed to remove are actually gone, rather
+        than trusting a zero exit code alone; a non-empty result means
+        cleanup did not fully take effect and must be reported, not
+        silently treated as success."""
+        settings = target.compose
+        if settings is None:
+            return ()
+        own_config_files = ",".join(
+            str(PurePosixPath(settings.directory) / file) for file in settings.files
+        )
+        raw = await connection.capture(
+            'docker ps --all --format "{{.ID}}\t{{.Names}}\t'
+            '{{.Label \\"com.docker.compose.project\\"}}\t'
+            '{{.Label \\"com.docker.compose.project.config_files\\"}}"'
+        )
+        try:
+            lines = raw.decode("ascii").splitlines()
+        except UnicodeError:
+            raise RemoteError(
+                "Could not interpret the post-removal container inventory."
+            ) from None
+        remaining = []
+        for line in lines:
+            if not line.strip():
+                continue
+            fields = line.split("\t")
+            if len(fields) != 4:
+                raise RemoteError(
+                    "Could not interpret the post-removal container inventory."
+                )
+            _container_id, name, project_label, config_files_label = fields
+            owned = (
+                project_label == settings.project_name
+                and bool(config_files_label)
+                and own_config_files in config_files_label
+            )
+            if owned:
+                remaining.append(name)
+        return tuple(remaining)
+
+    async def conflicting_networks(
+        self, target: RemoteTarget, connection: RemoteConnection
+    ) -> tuple[str, ...]:
+        """Names of existing Docker networks that are not reliably owned
+        by `target`'s own Compose project yet declare the same subnet
+        `target`'s own project would create - a retained resource (not
+        necessarily attached to any running or even stopped container)
+        that can still cause Start to fail or, worse, silently reuse a
+        different project's network if the *name* also happened to
+        collide. Checked independently of foreign_running_containers,
+        since a network can outlive every container that ever used it.
+
+        This is a read-only, point-in-time check: it cannot see a network
+        another tool creates between this call and the actual dispatch,
+        and provides no protection against a manual `docker network`
+        command run outside DevFlow at all - the same limitation as every
+        other fresh-observation check here.
+        """
+        settings = target.compose
+        if settings is None:
+            return ()
+        declared = await connection.capture(compose_command(target, "config"))
+        try:
+            own_subnets = set(re.findall(rb"subnet:\s*(\S+)", declared))
+        except TypeError:
+            own_subnets = set()
+        if not own_subnets:
+            return ()
+        raw = await connection.capture(
+            "docker network ls -q | xargs -r -I{} docker network inspect {} "
+            '--format "{{.Name}}\t{{.Label \\"com.docker.compose.project\\"}}\t'
+            '{{range .IPAM.Config}}{{.Subnet}} {{end}}"'
+        )
+        try:
+            lines = raw.decode("ascii").splitlines()
+        except UnicodeError:
+            raise RemoteError(
+                "Could not interpret the existing network inventory."
+            ) from None
+        conflicting = []
+        for line in lines:
+            if not line.strip():
+                continue
+            fields = line.split("\t")
+            if len(fields) != 3:
+                raise RemoteError("Could not interpret the existing network inventory.")
+            name, project_label, subnets_field = fields
+            owned = project_label == settings.project_name
+            if owned:
+                continue
+            subnets = {item.encode() for item in subnets_field.split()}
+            if subnets & own_subnets:
+                conflicting.append(name)
+        return tuple(conflicting)
+
     async def logs(
         self,
         target: RemoteTarget,

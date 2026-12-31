@@ -48,6 +48,7 @@ def target(executable: str = "docker-compose") -> RemoteTarget:
             directory="/fixture",
             files=("base.yaml", "override.yaml"),
             project_name="demo",
+            mutations_active=True,
         ),
         LogSettings(),
     )

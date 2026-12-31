@@ -640,6 +640,12 @@ class Provider:
             "fixture-daemon",
         )
 
+    async def foreign_running_containers(self, target, connection) -> tuple:
+        return ()
+
+    async def conflicting_networks(self, target, connection) -> tuple:
+        return ()
+
     async def mutate(
         self, target, connection, action, service, *, expected_daemon=None
     ):
@@ -666,6 +672,7 @@ projects:
           directory: /opt/studio/docker
           files: ["docker-compose.yml"]
           project_name: studio
+          mutations_active: true
 
 workflows:
   - id: sync-demo

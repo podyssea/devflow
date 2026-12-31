@@ -237,11 +237,44 @@ class FileMutationGuard:
                     return operation
         return None
 
+    def find_conflict_for(
+        self, candidate: UnresolvedOperation
+    ) -> UnresolvedOperation | None:
+        with _locked_pending_file(self._directory) as path:
+            for operation in _read_locked(path).values():
+                if operation.id != candidate.id and candidate.conflicts_with_operation(
+                    operation
+                ):
+                    return operation
+        return None
+
     def register(self, operation: UnresolvedOperation) -> None:
         with _locked_pending_file(self._directory) as path:
             operations = _read_locked(path)
             operations[operation.id] = operation
             _write_locked(path, operations)
+
+    def register_if_no_conflict(
+        self, candidate: UnresolvedOperation
+    ) -> UnresolvedOperation | None:
+        """Atomic check-and-register: a separate find_conflict() followed
+        by a separate register() call has a race window between them in
+        which a second process could pass its own conflict check before
+        either has registered anything, letting both through. This holds
+        the single read-modify-write lock across both the check and the
+        write, so exactly one of two simultaneous callers can ever
+        succeed. Returns the conflicting operation if the candidate was
+        NOT registered, or None once it has been."""
+        with _locked_pending_file(self._directory) as path:
+            operations = _read_locked(path)
+            for operation in operations.values():
+                if operation.id != candidate.id and candidate.conflicts_with_operation(
+                    operation
+                ):
+                    return operation
+            operations[candidate.id] = candidate
+            _write_locked(path, operations)
+        return None
 
     def clear(self, operation_id: str) -> None:
         with _locked_pending_file(self._directory) as path:

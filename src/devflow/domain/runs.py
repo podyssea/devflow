@@ -11,6 +11,15 @@ class RunStatus(StrEnum):
     FAILED = "failed"
     CANCELLED = "cancelled"
     INTERRUPTED = "interrupted"
+    # A destructive workflow was terminated by DevFlow itself (cancelled,
+    # timed out, or stopped by an unexpected local error) after it may
+    # already have affected remote state - terminating the local
+    # subprocess does not guarantee the remote effect (e.g. an in-flight
+    # rsync) also stopped. Distinct from CANCELLED/FAILED, which both
+    # mean the workflow had a chance to report its own definite outcome.
+    # Requires explicit acknowledgement, mirroring a remote operation's
+    # unknown outcome.
+    UNCERTAIN = "uncertain"
 
     @property
     def active(self) -> bool:
@@ -32,6 +41,7 @@ TRANSITIONS = {
             RunStatus.FAILED,
             RunStatus.CANCELLED,
             RunStatus.INTERRUPTED,
+            RunStatus.UNCERTAIN,
         )
     ),
 }

@@ -5,6 +5,7 @@ from time import monotonic
 from typing import Protocol
 from uuid import uuid4
 
+from devflow.application.contracts import MutationGuard, NullMutationGuard
 from devflow.application.logs import LogBuffer
 from devflow.domain.remote import (
     Acknowledgement,
@@ -25,55 +26,6 @@ from devflow.integrations.remote_contracts import (
     RemoteError,
     RemoteTransport,
 )
-
-
-class MutationGuard(Protocol):
-    """Cross-process mutation safety, in two parts:
-
-    - `acquire()`/`release()`: a live mutual-exclusion lock held for one
-      mutation's full in-process lifecycle. `acquire()` raises
-      `RemoteError` immediately if another process already holds it;
-      `release()` always succeeds.
-    - `find_conflict()`/`register()`/`clear()`: a durable record that
-      survives process exit, so a crash or disconnect during an operation
-      with a genuinely unknown outcome continues to block every other
-      DevFlow profile - not merely the ones running at that same moment,
-      which is all the live lock above can ever cover. `register()`
-      raises `RemoteError` (fail-closed) if the record cannot be durably
-      written; a mutation must not be dispatched in that case.
-
-    See `persistence.cross_profile_guard.FileMutationGuard` for the
-    concrete implementation wired in at the composition root.
-    """
-
-    def acquire(self) -> object: ...
-    def release(self, handle: object) -> None: ...
-    def find_conflict(self, target: RemoteTarget) -> UnresolvedOperation | None: ...
-    def register(self, operation: UnresolvedOperation) -> None: ...
-    def clear(self, operation_id: str) -> None: ...
-
-
-class NullMutationGuard:
-    """No cross-process serialization - the default for every existing
-    caller that does not explicitly wire a real guard, so in-process-only
-    behavior (and every existing test) is unchanged unless a guard is
-    passed in explicitly."""
-
-    def acquire(self) -> object:
-        return None
-
-    def release(self, handle: object) -> None:
-        pass
-
-    def find_conflict(self, target: RemoteTarget) -> UnresolvedOperation | None:
-        return None
-
-    def register(self, operation: UnresolvedOperation) -> None:
-        pass
-
-    def clear(self, operation_id: str) -> None:
-        pass
-
 
 STATUS_TTL_SECONDS = 45
 CONFIRMATION_TTL_SECONDS = 30
@@ -463,6 +415,10 @@ class RemoteService:
             raise RemoteError(self.audit_error)
         if target.compose is None:
             raise RemoteError("Compose is not configured for this environment.")
+        if not target.compose.mutations_active:
+            raise RemoteError(
+                "Remote mutations are not yet activated for this environment."
+            )
         connection = self._connections.get(target)
         if connection is None or self.state(target) is not ConnectionState.CONNECTED:
             raise RemoteError(
@@ -586,18 +542,21 @@ class RemoteService:
             # The authoritative, race-free check: prepare()'s own check
             # above is unlocked and best-effort, so re-verify now that the
             # live guard is actually held, immediately before committing to
-            # dispatch. Then durably register this operation before it
-            # actually runs - fail-closed: if it cannot be durably
-            # recorded, the mutation must not be dispatched, since a crash
-            # right after dispatch would otherwise leave no cross-profile
-            # record of it at all.
-            if self._guard.find_conflict(mutation.target) is not None:
+            # dispatch. The check and the durable registration happen as
+            # one atomic transaction (register_if_no_conflict) - a
+            # separate check followed by a separate register() call would
+            # leave a race window a concurrent sync (which does not take
+            # the live guard above, by design) could land in. Fail-closed:
+            # if it cannot be durably recorded, the mutation must not be
+            # dispatched, since a crash right after dispatch would
+            # otherwise leave no cross-profile record of it at all.
+            conflict = self._guard.register_if_no_conflict(operation.unresolved())
+            if conflict is not None:
                 raise RemoteError(
                     "Another DevFlow profile has an unresolved outcome for "
                     "this Compose project. Resolve it there before running "
                     "another action."
                 )
-            self._guard.register(operation.unresolved())
         except Exception:
             self._guard.release(guard_handle)
             raise
@@ -662,6 +621,44 @@ class RemoteService:
                 if self.audit_error:
                     operation.diagnostic = self.audit_error
             else:
+                if mutation.action in (
+                    ContainerAction.START,
+                    ContainerAction.RESTART,
+                    ContainerAction.RESTART_PROJECT,
+                ):
+                    # Single-running-client model: every action capable of
+                    # starting a stopped container (Start at any level,
+                    # and Restart, which starts an already-stopped
+                    # container rather than refusing) gets a fresh,
+                    # verified observation immediately before dispatch -
+                    # not the target's own cached snapshot, which only
+                    # ever looks at its own project and so can never see
+                    # a DIFFERENT client's deployment still occupying the
+                    # shared host. This is a point-in-time check: it
+                    # cannot see a container or network a manual Terminal
+                    # command creates between this call and the actual
+                    # dispatch, and provides no guarantee against external
+                    # tools DevFlow does not control.
+                    foreign = await self._containers.foreign_running_containers(
+                        target, connection
+                    )
+                    if foreign:
+                        raise RemoteError(
+                            "Another client appears to be running on this "
+                            f"shared infrastructure ({len(foreign)} foreign "
+                            "container(s) observed). Stop it before "
+                            "starting this one."
+                        )
+                    conflicting_networks = await self._containers.conflicting_networks(
+                        target, connection
+                    )
+                    if conflicting_networks:
+                        raise RemoteError(
+                            "A retained network from another client "
+                            f"({len(conflicting_networks)} found) uses the "
+                            "same subnet this client needs. Resolve it "
+                            "before starting this one."
+                        )
                 pending = operation.unresolved()
                 self._stale.update(
                     alias
@@ -679,6 +676,20 @@ class RemoteService:
                 )
                 await operation.command
                 operation.status = OperationStatus.COMPLETED
+                if mutation.action is ContainerAction.REMOVE_VOLUMES:
+                    # Verify the resources this dispatched to remove are
+                    # actually gone - a zero exit code alone is not
+                    # proof. Report remaining conflicts rather than
+                    # attempting any further automatic cleanup.
+                    remaining = await self._containers.remaining_project_containers(
+                        target, connection
+                    )
+                    if remaining:
+                        operation.diagnostic = (
+                            f"{len(remaining)} container(s) for this project "
+                            "are still present after removal. Resource "
+                            "release is incomplete - review manually."
+                        )
         except asyncio.CancelledError:
             operation.status = (
                 OperationStatus.UNKNOWN

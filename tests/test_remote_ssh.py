@@ -71,7 +71,10 @@ def test_trusted_ssh_reuse_disconnect_and_keychain_resolution(tmp_path: Path) ->
                 "Fixture",
                 target,
                 ComposeSettings(
-                    directory="/fixture", files=("compose.yaml",), project_name="demo"
+                    directory="/fixture",
+                    files=("compose.yaml",),
+                    project_name="demo",
+                    mutations_active=True,
                 ),
                 LogSettings(),
             )
@@ -245,7 +248,10 @@ def test_combined_observation_cancels_without_changing_loopback_compose_state(
             "Fixture",
             ssh,
             ComposeSettings(
-                directory="/fixture", files=("compose.yaml",), project_name="demo"
+                directory="/fixture",
+                files=("compose.yaml",),
+                project_name="demo",
+                mutations_active=True,
             ),
             LogSettings(),
         )
@@ -291,7 +297,10 @@ def test_confirmed_project_restart_on_loopback_compose(tmp_path: Path) -> None:
             "Fixture",
             ssh,
             ComposeSettings(
-                directory="/fixture", files=("compose.yaml",), project_name="demo"
+                directory="/fixture",
+                files=("compose.yaml",),
+                project_name="demo",
+                mutations_active=True,
             ),
             LogSettings(),
         )

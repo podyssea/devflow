@@ -4,7 +4,7 @@ from PySide6.QtCore import Qt
 from PySide6.QtWidgets import QMessageBox, QWidget
 
 from devflow.application.remote import Mutation
-from devflow.domain.remote import Acknowledgement
+from devflow.domain.remote import Acknowledgement, Snapshot
 
 
 def service_action_text(mutation: Mutation, service: str) -> str:
@@ -14,11 +14,29 @@ def service_action_text(mutation: Mutation, service: str) -> str:
     )
 
 
-def remove_volumes_text(mutation: Mutation) -> str:
-    return (
-        f"{mutation.target.description}\n\n"
-        "This may permanently erase database and application data."
+def remove_volumes_text(mutation: Mutation, snapshot: Snapshot | None = None) -> str:
+    target = mutation.target
+    lines = [
+        target.description,
+        "",
+        "This matches a normal end-of-session `docker-compose down -v`: it "
+        "stops and removes this client's containers, its own network, and "
+        "any named volumes declared for this Compose project.",
+    ]
+    if snapshot is not None and snapshot.services:
+        containers = (
+            ", ".join(item.name for item in snapshot.instances) or "none observed"
+        )
+        lines.append(
+            f"\nAffected services: {', '.join(snapshot.services)}\n"
+            f"Observed containers: {containers}"
+        )
+    lines.append(
+        "\nThis may permanently erase database and application data not "
+        "already synced elsewhere. Only this client's own resources are "
+        "affected - nothing belonging to another client on this host."
     )
+    return "\n".join(lines)
 
 
 def project_restart_text(mutation: Mutation) -> tuple[str, str]:

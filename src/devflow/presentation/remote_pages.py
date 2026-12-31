@@ -62,6 +62,8 @@ def container_action_reason(remote: RemoteController) -> str:
             "Blocked by an unresolved unknown outcome. "
             "Acknowledge it before running another action."
         )
+    if target.compose and not target.compose.mutations_active:
+        return "Remote mutations are not yet activated for this environment."
     if remote.service.active:
         return "A remote operation is already in progress for this target."
     if remote.reading:
@@ -249,10 +251,11 @@ class ContainersPage(QWidget):
         if action is not ContainerAction.REMOVE_VOLUMES:
             self.remote.start(mutation)
             return
+        snapshot = self.remote.service.snapshots.get(self.remote.target)
         self._dialogs.confirm(
             self,
             "Remove Compose project volumes?",
-            remove_volumes_text(mutation),
+            remove_volumes_text(mutation, snapshot),
             lambda: self.remote.start(mutation, confirmed=True),
         )
 

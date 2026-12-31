@@ -30,6 +30,15 @@ class DemoCompose:
                 process.stdout.write(f"{FIXTURE_DAEMON}\n")
                 process.exit(0)
                 return
+            if command.startswith("docker ps --filter status=running"):
+                # Single-running-client pre-check: an idle daemon with no
+                # foreign running containers.
+                process.exit(0)
+                return
+            if command.startswith("docker network ls -q"):
+                # No existing networks to report either way.
+                process.exit(0)
+                return
             guarded = (
                 f"cd /fixture && ( daemon_id=$({DAEMON_PROBE}) && "
                 f'[ "$daemon_id" = {FIXTURE_DAEMON} ] || exit 75; exec '
@@ -54,6 +63,17 @@ class DemoCompose:
             args = tokens[len(prefix) :]
             if args == ["config", "--services"]:
                 process.stdout.write("\n".join(SERVICES) + "\n")
+            elif args == ["config"]:
+                # No declared network/subnet - the single-running-client
+                # network-conflict check short-circuits as "nothing to
+                # check" rather than needing a fake `docker network ls`
+                # response too.
+                process.stdout.write(
+                    "services:\n"
+                    + "".join(
+                        f"  {name}:\n    image: demo/{name}\n" for name in SERVICES
+                    )
+                )
             elif args == ["ps", "--help"]:
                 process.stdout.write(
                     "Options:\n  -a, --all       Show all containers\n"

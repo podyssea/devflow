@@ -262,6 +262,38 @@ class DesktopController(QObject):
         self.state_changed.emit()
         self.run_updated.emit()
 
+    def pending_sync_acknowledgement(self) -> Run | None:
+        """The uncertain, unacknowledged sync outcome for the current
+        selection, if any - independent of `can_run`/workflow activation,
+        since an uncertain outcome from a destructive sync must stay
+        visible and actionable even if the workflow is later deactivated."""
+        if self.project and self.environment:
+            return self.sync.prepare_sync_acknowledgement(
+                self.project.id, self.environment.id
+            )
+        return None
+
+    def acknowledge_sync(self, run: Run) -> None:
+        """The explicit, operator-reviewed recovery procedure for an
+        interrupted destructive sync - clears the shared guard so other
+        profiles and this client's own remote mutations are no longer
+        blocked by it. Never rewrites the run's own history (it stays
+        UNCERTAIN) and never bypasses SyncService's own verification that
+        this is still the exact pending record."""
+
+        async def save() -> None:
+            try:
+                await self.sync.acknowledge_uncertain_sync(run)
+            except SyncError as error:
+                self.message = str(error)
+            else:
+                self.message = (
+                    "Acknowledgement saved. The original outcome remains uncertain."
+                )
+            self.state_changed.emit()
+
+        asyncio.create_task(save())
+
     def cancel_sync(self) -> None:
         if self.run and self.can_cancel:
             self.run.cancel()
