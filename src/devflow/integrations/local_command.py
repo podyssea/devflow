@@ -17,7 +17,22 @@ from devflow.integrations.redaction import StreamRedactor
 READ_SIZE = 4096
 STOP_GRACE_SECONDS = 0.4
 PIPE_CLEANUP_SECONDS = 1.0
-ENVIRONMENT_KEYS = ("PATH", "HOME", "LANG", "LC_ALL", "LC_CTYPE", "TMPDIR")
+# SSH_AUTH_SOCK: a local script that shells out to ssh/rsync/scp and relies
+# on agent forwarding cannot reach the agent without it (confirmed directly
+# with a disposable local ssh-agent: the child reports "Could not open a
+# connection to your authentication agent" without this entry). The socket
+# path alone grants no capability beyond what the already-running agent
+# already allows this user's processes to do - forwarding it is narrower
+# than forwarding the whole parent environment, not a new credential.
+ENVIRONMENT_KEYS = (
+    "PATH",
+    "HOME",
+    "LANG",
+    "LC_ALL",
+    "LC_CTYPE",
+    "TMPDIR",
+    "SSH_AUTH_SOCK",
+)
 
 
 class AsyncLocalCommand:

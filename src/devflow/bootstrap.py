@@ -22,8 +22,9 @@ from devflow.integrations.local_command import AsyncLocalCommand
 from devflow.integrations.macos_launch import MacOSLauncher
 from devflow.integrations.ssh import AsyncSSHTransport
 from devflow.persistence.configuration import YamlConfiguration
+from devflow.persistence.cross_profile_guard import FileMutationGuard
 from devflow.persistence.history import SQLiteRunHistory
-from devflow.persistence.keychain import MacKeychain
+from devflow.persistence.keychain import MacKeychain, keychain_service
 from devflow.persistence.location import (
     DataDirectoryBusy,
     lock_data_directory,
@@ -438,10 +439,11 @@ async def run_desktop(
     compose = DockerCompose()
     remote = RemoteController(
         RemoteService(
-            AsyncSSHTransport(MacKeychain()),
+            AsyncSSHTransport(MacKeychain(keychain_service(directory))),
             compose,
             compose,
             SQLiteRemoteAudit(directory / "history.sqlite3"),
+            FileMutationGuard(registry_path.parent),
         ),
         directory,
     )

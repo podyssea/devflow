@@ -1,4 +1,8 @@
 import asyncio
+import os
+import re
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 
@@ -7,7 +11,7 @@ import pytest
 from devflow.application.output import LiveOutput
 from devflow.domain.configuration import LocalCommand
 from devflow.integrations.contracts import CommandStatus, OutputStream
-from devflow.integrations.local_command import AsyncLocalCommand
+from devflow.integrations.local_command import ENVIRONMENT_KEYS, AsyncLocalCommand
 from devflow.integrations.redaction import MAX_LINE_BYTES, StreamRedactor
 
 EXAMPLE = Path(__file__).parents[1] / "examples" / "sync_fixture.sh"
@@ -104,6 +108,75 @@ def test_cancellation_cleans_up_process_group(tmp_path: Path) -> None:
         assert not marker.exists()
 
     asyncio.run(verify())
+
+
+_SSH_AGENT_TOOLS = ("ssh-agent", "ssh-add", "ssh-keygen")
+
+
+@pytest.mark.skipif(
+    not all(shutil.which(tool) for tool in _SSH_AGENT_TOOLS),
+    reason="ssh-agent/ssh-add/ssh-keygen not available on this machine",
+)
+def test_ssh_agent_socket_is_forwarded_to_local_scripts(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """A real sync script that shells out to ssh/rsync/scp and expects
+    agent forwarding needs SSH_AUTH_SOCK, which the environment allowlist
+    did not forward before this test was written (confirmed directly with
+    a disposable local agent: the child reported "Could not open a
+    connection to your authentication agent" without it). Uses a disposable
+    keypair and a throwaway local agent only - no real credentials, no
+    network access."""
+    assert "SSH_AUTH_SOCK" in ENVIRONMENT_KEYS
+
+    key_path = tmp_path / "disposable_key"
+    subprocess.run(
+        [
+            "ssh-keygen",
+            "-t",
+            "ed25519",
+            "-N",
+            "",
+            "-f",
+            str(key_path),
+            "-C",
+            "devflow-synthetic-test",
+            "-q",
+        ],
+        check=True,
+    )
+    agent = subprocess.run(
+        ["ssh-agent", "-s"], capture_output=True, text=True, check=True
+    )
+    sock = re.search(r"SSH_AUTH_SOCK=([^;]+);", agent.stdout)[1]
+    pid = re.search(r"SSH_AGENT_PID=(\d+);", agent.stdout)[1]
+    monkeypatch.setenv("SSH_AUTH_SOCK", sock)
+    try:
+        subprocess.run(
+            ["ssh-add", str(key_path)],
+            check=True,
+            env={**os.environ, "SSH_AUTH_SOCK": sock},
+        )
+
+        async def verify() -> None:
+            seen: dict[OutputStream, str] = {}
+
+            def output(stream: OutputStream, chunk: str) -> None:
+                seen[stream] = seen.get(stream, "") + chunk
+
+            result = await AsyncLocalCommand().execute(
+                LocalCommand(executable="ssh-add", args=("-l",), timeout_seconds=5),
+                directory=tmp_path,
+                cancel=asyncio.Event(),
+                output=output,
+            )
+            assert result.status == CommandStatus.EXITED
+            assert result.exit_code == 0
+            assert "devflow-synthetic-test" in seen.get(OutputStream.STDOUT, "")
+
+        asyncio.run(verify())
+    finally:
+        subprocess.run(["kill", pid], check=False)
 
 
 def test_redaction_across_read_boundaries() -> None:

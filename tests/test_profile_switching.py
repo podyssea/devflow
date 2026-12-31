@@ -1549,3 +1549,201 @@ def test_run_desktop_preserves_ordinary_cold_start_error_handling(
             await task
 
     qt_loop.run_until_complete(body())
+
+
+# ---- DEV-026 targeted closure: five specific scenarios, verified directly ----
+
+
+def test_child_cannot_select_or_run_before_configuration_load_completes(
+    tmp_path: Path, qt_loop: QEventLoop, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEV-026 scenario 1 (child execution-capable before handoff
+    completion): gates the real configuration load with a controllable
+    delay and checks can_select/can_run at each point, rather than relying
+    on the claim in bootstrap.py's own comments."""
+    import devflow.persistence.configuration as configuration_module
+
+    directory = make_profile_directory(tmp_path, "profile")
+    gate = asyncio.Event()
+    original_load = configuration_module.YamlConfiguration.load
+
+    async def gated_load(self):
+        await gate.wait()
+        return await original_load(self)
+
+    monkeypatch.setattr(configuration_module.YamlConfiguration, "load", gated_load)
+
+    async def body() -> None:
+        controller = make_controller(directory, ControlledCommand())
+        assert controller.config is None
+        assert controller.can_select is False
+        assert controller.can_run is False
+
+        task = asyncio.create_task(controller.load_configuration_and_wait())
+        await asyncio.sleep(0.05)  # give the task a chance to reach the gate
+        # Dispatched, but not yet completed - must still be incapable.
+        assert controller.config is None
+        assert controller.can_select is False
+        assert controller.can_run is False
+
+        gate.set()
+        succeeded, _message = await asyncio.wait_for(task, 2)
+        assert succeeded is True
+        assert controller.config is not None
+        # _load() auto-selects the first project/environment as part of
+        # the same completion that sets self.config - so the transition
+        # from incapable to capable happens in one atomic step, strictly
+        # after genuine completion, with no window where it could arrive
+        # early.
+        assert controller.can_select is True
+
+        controller.request_quit()
+        await asyncio.wait_for(controller.stopped.wait(), 2)
+
+    qt_loop.run_until_complete(body())
+
+
+def test_relaunch_succeeds_even_when_child_reports_exited_right_after_its_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEV-026 scenario 2 (child acknowledges and immediately exits):
+    forces the worst case - the child reports as already-exited on every
+    poll - so the only way this can report success is if the ack is
+    genuinely checked before the exit check, every time, not merely
+    "usually" fast enough to win a real race."""
+    import devflow.bootstrap as bootstrap
+
+    previous = tmp_path / "previous"
+    destination = tmp_path / "destination"
+    previous.mkdir()
+    destination.mkdir()
+
+    def fake_spawn(path: Path, *, ack_path=None, ack_token=None) -> FakeProcess:
+        _write_ok_ack(ack_path, ack_token, destination)
+        # Already reporting "exited" from the very first poll onward -
+        # the narrowest possible gap between acking and exiting.
+        return FakeProcess(alive=False, exit_code=0)
+
+    monkeypatch.setattr(bootstrap, "_spawn", fake_spawn)
+    monkeypatch.setattr(bootstrap, "RELAUNCH_ACK_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(bootstrap, "RELAUNCH_ACK_POLL_INTERVAL_SECONDS", 0.02)
+    _mock_dialogs(monkeypatch, warning_choice=QMessageBox.StandardButton.No)
+
+    code = bootstrap._relaunch(destination, previous=previous)
+    assert code == 0  # ack wins over the simultaneous "exited" report
+
+
+def test_relaunch_catches_a_late_ack_in_the_one_check_immediately_after_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEV-026 scenario 3 (primary destination timeout during readiness
+    transition): deterministically targets the exact narrow window
+    between the bounded polling loop reporting "timeout" and _relaunch's
+    one further, immediate re-check before any termination decision - by
+    forcing _await_ack itself to report "timeout" while a genuinely valid
+    ack already sits on disk, rather than timing a real race that could
+    land on either side of the window by chance."""
+    import devflow.bootstrap as bootstrap
+
+    previous = tmp_path / "previous"
+    destination = tmp_path / "destination"
+    previous.mkdir()
+    destination.mkdir()
+    process = FakeProcess(alive=True)
+
+    def fake_spawn(path: Path, *, ack_path=None, ack_token=None) -> FakeProcess:
+        _write_ok_ack(ack_path, ack_token, destination)
+        return process
+
+    monkeypatch.setattr(bootstrap, "_spawn", fake_spawn)
+    monkeypatch.setattr(bootstrap, "_await_ack", lambda *a, **kw: ("timeout", ""))
+    _mock_dialogs(monkeypatch, warning_choice=QMessageBox.StandardButton.No)
+
+    code = bootstrap._relaunch(destination, previous=previous)
+    assert code == 0  # the late ack was caught before any termination decision
+    assert process.terminate_calls == 0  # never stopped - it had already succeeded
+
+
+def test_fallback_relaunch_timeout_leaves_the_fallback_child_running_unmanaged(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEV-026 scenario 4 (fallback timeout leaves a live child), verified
+    rather than assumed: unlike the primary destination (explicitly
+    terminated and confirmed stopped on timeout - see
+    test_relaunch_terminates_specific_child_on_timeout_then_recovers), a
+    FALLBACK relaunch that times out leaves its child running,
+    unconfirmed, and untouched - by design, per the code's own comment
+    ("this recovery attempt does not itself retry or terminate-and-
+    recurse on failure"). This is not a double-execution risk - the
+    per-directory instance lock the child holds prevents that, and the
+    cross-profile mutation guard now prevents it from conflicting with
+    any other profile's remote operations - but it is a real, confirmed
+    gap: DevFlow can report failure while a fully legitimate,
+    execution-capable instance for `previous` keeps running in the
+    background, unmanaged, with no stronger guidance than "check Activity
+    Monitor". Reported as a known limitation, not corrected here - see the
+    final report."""
+    import devflow.bootstrap as bootstrap
+
+    previous = tmp_path / "previous"
+    destination = tmp_path / "destination"
+    previous.mkdir()
+    destination.mkdir()
+    fallback_process = FakeProcess(alive=True)  # never acks, never exits
+
+    def fake_spawn(path: Path, **kw):
+        if path == destination:
+            raise OSError("no such interpreter")  # straight into fallback
+        return fallback_process
+
+    monkeypatch.setattr(bootstrap, "_spawn", fake_spawn)
+    monkeypatch.setattr(bootstrap, "RELAUNCH_ACK_TIMEOUT_SECONDS", 0.1)
+    monkeypatch.setattr(bootstrap, "RELAUNCH_ACK_POLL_INTERVAL_SECONDS", 0.02)
+    _mock_dialogs(monkeypatch, warning_choice=QMessageBox.StandardButton.Yes)
+
+    code = bootstrap._relaunch(destination, previous=previous)
+
+    assert code == 1  # reported as a failure to the operator...
+    assert fallback_process.terminate_calls == 0  # ...yet never stopped...
+    assert fallback_process.poll() is None  # ...and still running, unmanaged
+
+
+def test_fallback_recovery_fails_closed_without_disturbing_an_already_running_previous(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """DEV-026 scenario 5 (recovery attempts while another child remains
+    execution-capable): if `previous` is already running as a separate,
+    execution-capable instance (holding its own directory lock) at the
+    moment recovery is attempted, a real child spawned for it hits
+    `DataDirectoryBusy` inside its own `launch()` and exits almost
+    immediately without ever reaching run_desktop()'s ack-writing path -
+    modeled here as a process that reports "exited" without ever acking.
+    Recovery must report this as a definite failure, not a false success,
+    and must never attempt to terminate anything - there is nothing of
+    ours to stop, since the already-running instance was never touched or
+    spawned by us."""
+    import devflow.bootstrap as bootstrap
+
+    previous = tmp_path / "previous"
+    destination = tmp_path / "destination"
+    previous.mkdir()
+    destination.mkdir()
+    fallback_process = FakeProcess(alive=False, exit_code=1)
+
+    def fake_spawn(path: Path, **kw):
+        if path == destination:
+            raise OSError("no such interpreter")  # straight into fallback
+        return fallback_process
+
+    monkeypatch.setattr(bootstrap, "_spawn", fake_spawn)
+    monkeypatch.setattr(bootstrap, "RELAUNCH_ACK_TIMEOUT_SECONDS", 2.0)
+    monkeypatch.setattr(bootstrap, "RELAUNCH_ACK_POLL_INTERVAL_SECONDS", 0.02)
+    _mock_dialogs(monkeypatch, warning_choice=QMessageBox.StandardButton.Yes)
+
+    with lock_data_directory(
+        previous
+    ):  # the already-running, execution-capable instance
+        code = bootstrap._relaunch(destination, previous=previous)
+
+    assert code == 1  # never falsely reported as recovered
+    assert fallback_process.terminate_calls == 0  # nothing of ours to stop

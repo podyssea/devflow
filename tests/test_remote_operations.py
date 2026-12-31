@@ -20,9 +20,11 @@ from devflow.domain.remote import (
     RemoteTarget,
     Snapshot,
     SSHSettings,
+    UnresolvedOperation,
 )
 from devflow.integrations.compose import DockerCompose, compose_command, parse_instances
 from devflow.integrations.remote_contracts import RemoteError
+from devflow.persistence.cross_profile_guard import FileMutationGuard
 from devflow.persistence.remote_audit import SQLiteRemoteAudit
 
 
@@ -459,6 +461,430 @@ def test_audit_write_completes_before_operation_leaves_active_tracking() -> None
         await service.shutdown()
 
     asyncio.run(check())
+
+
+# ---- cross-profile mutation guard (Stage F item 5) --------------------------
+
+
+def test_cross_profile_guard_serializes_mutations_across_separate_services(
+    tmp_path: Path,
+) -> None:
+    """Two independent `RemoteService` instances sharing one guard
+    directory simulate two separate DevFlow profiles (separate processes
+    in reality) that happen to target the same or unrelated remote
+    infrastructure. The second must be rejected for the whole duration of
+    the first's mutation - this is the conservative, blunt, app-wide
+    guard: it does not try to tell whether the two targets actually
+    conflict."""
+    from devflow.persistence.cross_profile_guard import FileMutationGuard
+
+    async def check() -> None:
+        guard_dir = tmp_path / "shared-guard"
+        transport_a, provider_a, audit_a = Transport(), Provider(), Audit()
+        service_a = RemoteService(
+            transport_a, provider_a, provider_a, audit_a, FileMutationGuard(guard_dir)
+        )
+        transport_b, provider_b, audit_b = Transport(), Provider(), Audit()
+        service_b = RemoteService(
+            transport_b, provider_b, provider_b, audit_b, FileMutationGuard(guard_dir)
+        )
+        await service_a.initialize()
+        await service_b.initialize()
+        item_a = target()
+        item_b = target(
+            project="unrelated-other-profile",
+            env="unrelated-env",
+            compose_project="unrelated",
+            hostname="unrelated.example",
+            directory="/fixtures/unrelated project",
+        )
+        assert item_a.compose_route != item_b.compose_route
+        assert item_a.endpoint != item_b.endpoint
+        service_a.configure({item_a})
+        service_b.configure({item_b})
+        await service_a.refresh(item_a)
+        await service_b.refresh(item_b)
+
+        operation_a = service_a.start(
+            service_a.prepare(item_a, ContainerAction.RESTART, "api")
+        )
+        await provider_a.started.wait()
+
+        # Profile B's mutation is on a genuinely unrelated target (distinct
+        # project, environment, and Compose project - prepare()'s own
+        # find_conflict() check would not reject this pair), but the
+        # live, blunt guard is still rejected while A holds it: it does
+        # not try to tell whether the two targets actually conflict.
+        with pytest.raises(RemoteError, match="is active in another DevFlow profile"):
+            service_b.start(service_b.prepare(item_b, ContainerAction.STOP, "api"))
+
+        provider_a.finish.set()
+        await finish(service_a)
+        assert operation_a.status is OperationStatus.COMPLETED
+
+        # Released once A's full lifecycle (including its post-mutation
+        # status refresh) has actually finished - B can now proceed.
+        operation_b = service_b.start(
+            service_b.prepare(item_b, ContainerAction.STOP, "api")
+        )
+        await provider_b.started.wait()
+        provider_b.finish.set()
+        await finish(service_b)
+        assert operation_b.status is OperationStatus.COMPLETED
+
+        await service_a.shutdown()
+        await service_b.shutdown()
+
+    asyncio.run(check())
+
+
+def test_cross_profile_guard_has_no_stale_state_after_a_simulated_crash(
+    tmp_path: Path,
+) -> None:
+    """The guard is an OS-level advisory lock tied to an open file
+    descriptor, not a marker file a crashed process could leave behind -
+    closing the handle (exactly what the kernel does to every fd on
+    process exit, clean or not) must release it immediately, with nothing
+    left to detect or clean up afterward."""
+    from devflow.persistence.cross_profile_guard import (
+        open_remote_mutation_guard,
+        release_remote_mutation_guard,
+    )
+
+    guard_dir = tmp_path / "shared-guard"
+    orphaned_handle = open_remote_mutation_guard(guard_dir)  # "process A" starts...
+    with pytest.raises(RemoteError, match="another DevFlow profile"):
+        open_remote_mutation_guard(guard_dir)  # ...and "process B" is blocked.
+
+    release_remote_mutation_guard(orphaned_handle)  # "process A" crashes / exits.
+
+    # No stale lock remains - acquire-then-release works immediately.
+    recovered_handle = open_remote_mutation_guard(guard_dir)
+    release_remote_mutation_guard(recovered_handle)
+
+
+def test_guard_defaults_to_in_process_only_when_none_is_wired(tmp_path: Path) -> None:
+    """Every existing caller that does not explicitly pass a `guard` to
+    `RemoteService` (every test above this one, and every test in the rest
+    of the suite) keeps today's in-process-only behavior unchanged - this
+    is NullMutationGuard's documented default, not a gap, and this test
+    pins it down explicitly rather than leaving it merely implied by every
+    other test's silence on the subject."""
+
+    async def check() -> None:
+        transport_a, provider_a, audit_a = Transport(), Provider(), Audit()
+        service_a = RemoteService(transport_a, provider_a, provider_a, audit_a)
+        transport_b, provider_b, audit_b = Transport(), Provider(), Audit()
+        service_b = RemoteService(transport_b, provider_b, provider_b, audit_b)
+        await service_a.initialize()
+        await service_b.initialize()
+        item_a, item_b = target(), target(project="other")
+        service_a.configure({item_a})
+        service_b.configure({item_b})
+        await service_a.refresh(item_a)
+        await service_b.refresh(item_b)
+
+        service_a.start(service_a.prepare(item_a, ContainerAction.RESTART, "api"))
+        await provider_a.started.wait()
+        # No guard wired - B is free to start concurrently, by design.
+        service_b.start(service_b.prepare(item_b, ContainerAction.STOP, "api"))
+        await provider_b.started.wait()
+
+        provider_a.finish.set()
+        provider_b.finish.set()
+        await finish(service_a)
+        await finish(service_b)
+        await service_a.shutdown()
+        await service_b.shutdown()
+
+    asyncio.run(check())
+
+
+# ---- durable pending-operation record (Stage F follow-up) --------------------
+
+
+def test_durable_record_survives_crash_blocks_other_profiles_until_acknowledged(
+    tmp_path: Path,
+) -> None:
+    """The live guard alone only protects while a process is actually
+    running. A crash (or disconnect) during an operation with a
+    genuinely unknown outcome must keep blocking every OTHER profile even
+    after this process's own live guard handle is long gone - until the
+    operation is resolved definitely or explicitly acknowledged. Exercises
+    the full lifecycle: unknown outcome -> durable record blocks a
+    separate profile -> acknowledging clears it -> the separate profile
+    can now proceed."""
+    guard_dir = tmp_path / "shared-guard"
+
+    async def check() -> None:
+        transport_a, provider_a, audit_a = Transport(), Provider(), Audit()
+        service_a = RemoteService(
+            transport_a, provider_a, provider_a, audit_a, FileMutationGuard(guard_dir)
+        )
+        await service_a.initialize()
+        item = target()
+        service_a.configure({item})
+        await service_a.refresh(item)
+
+        operation = service_a.start(
+            service_a.prepare(item, ContainerAction.RESTART, "api")
+        )
+        await provider_a.started.wait()
+        operation.cancel()  # simulated crash/disconnect mid-operation
+        await finish(service_a)
+        assert operation.status is OperationStatus.UNKNOWN
+
+        # A separate profile, sharing only the guard directory (never this
+        # profile's own audit database), must see this as a conflict.
+        transport_b, provider_b, audit_b = Transport(), Provider(), Audit()
+        service_b = RemoteService(
+            transport_b, provider_b, provider_b, audit_b, FileMutationGuard(guard_dir)
+        )
+        await service_b.initialize()
+        service_b.configure({item})
+        await service_b.refresh(item)
+        assert service_b.unresolved(item) is None  # not in B's OWN audit...
+        with pytest.raises(RemoteError, match="unresolved outcome"):
+            service_b.prepare(item, ContainerAction.STOP, "api")  # ...yet still blocked
+
+        # Reconnect and acknowledge via the ORIGINAL profile (service_a) -
+        # the one legitimate way to clear the durable record without a
+        # definite resolved outcome.
+        await service_a.disconnect(item)
+        transport_a.failures = 0
+        await service_a.restore_monitoring(item)
+        await service_a.acknowledge(service_a.prepare_acknowledgement(item))
+
+        # Now a different profile can proceed against the same target.
+        service_b.prepare(item, ContainerAction.STOP, "api")  # no longer raises
+
+        await service_a.shutdown()
+        await service_b.shutdown()
+
+    asyncio.run(check())
+
+
+def test_durable_record_is_cleared_immediately_on_a_definite_outcome(
+    tmp_path: Path,
+) -> None:
+    """A mutation that resolves definitely (not UNKNOWN) must have its
+    durable record cleared as part of its own lifecycle - a separate
+    profile must never be blocked by an operation that already completed
+    cleanly."""
+    guard_dir = tmp_path / "shared-guard"
+
+    async def check() -> None:
+        transport_a, provider_a, audit_a = Transport(), Provider(), Audit()
+        service_a = RemoteService(
+            transport_a, provider_a, provider_a, audit_a, FileMutationGuard(guard_dir)
+        )
+        await service_a.initialize()
+        item = target()
+        service_a.configure({item})
+        await service_a.refresh(item)
+
+        operation = service_a.start(
+            service_a.prepare(item, ContainerAction.RESTART, "api")
+        )
+        await provider_a.started.wait()
+        provider_a.finish.set()
+        await finish(service_a)
+        assert operation.status is OperationStatus.COMPLETED
+
+        transport_b, provider_b, audit_b = Transport(), Provider(), Audit()
+        service_b = RemoteService(
+            transport_b, provider_b, provider_b, audit_b, FileMutationGuard(guard_dir)
+        )
+        await service_b.initialize()
+        service_b.configure({item})
+        await service_b.refresh(item)
+        service_b.prepare(item, ContainerAction.STOP, "api")  # does not raise
+
+        await service_a.shutdown()
+        await service_b.shutdown()
+
+    asyncio.run(check())
+
+
+def test_profile_switch_backfill_registers_pre_existing_unresolved_operations(
+    tmp_path: Path,
+) -> None:
+    """Upgrade safety: an operation already unresolved in one profile's own
+    audit database *before* the shared guard existed must not silently
+    stay invisible to a different profile launched afterward -
+    `initialize()` writes every recovered unresolved record through to
+    the shared store, idempotently."""
+    guard_dir = tmp_path / "shared-guard"
+    item = target()
+    pre_existing = UnresolvedOperation(
+        "legacy-op",
+        item.project_id,
+        item.environment_id,
+        item.endpoint,
+        item.compose.project_name,
+        None,
+        "restart",
+        None,
+        item.compose_route,
+        "fixture-daemon",
+    )
+
+    class PreExistingAudit(Audit):
+        async def recover(self) -> list:
+            return [pre_existing]
+
+    async def check() -> None:
+        transport_a, provider_a = Transport(), Provider()
+        service_a = RemoteService(
+            transport_a,
+            provider_a,
+            provider_a,
+            PreExistingAudit(),
+            FileMutationGuard(guard_dir),
+        )
+        await service_a.initialize()  # backfills the shared store
+
+        transport_b, provider_b, audit_b = Transport(), Provider(), Audit()
+        service_b = RemoteService(
+            transport_b, provider_b, provider_b, audit_b, FileMutationGuard(guard_dir)
+        )
+        await service_b.initialize()
+        service_b.configure({item})
+        await service_b.refresh(item)
+        with pytest.raises(RemoteError, match="unresolved outcome"):
+            service_b.prepare(item, ContainerAction.STOP, "api")
+
+        await service_a.shutdown()
+        await service_b.shutdown()
+
+    asyncio.run(check())
+
+
+def test_start_fails_closed_and_releases_the_live_guard_if_registration_fails(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """If the pending operation cannot be durably recorded, the mutation
+    must not be dispatched at all - fail-closed - and the just-acquired
+    live guard must still be released, not held forever: a second,
+    genuinely independent profile must be able to proceed normally
+    afterward."""
+    guard_dir = tmp_path / "shared-guard"
+
+    async def check() -> None:
+        transport, provider, audit = Transport(), Provider(), Audit()
+        guard = FileMutationGuard(guard_dir)
+        service = RemoteService(transport, provider, provider, audit, guard)
+        await service.initialize()
+        item = target()
+        service.configure({item})
+        await service.refresh(item)
+        mutation = service.prepare(item, ContainerAction.RESTART, "api")
+
+        def failing_register(operation: UnresolvedOperation) -> None:
+            raise RemoteError("disk full (synthetic)")
+
+        monkeypatch.setattr(guard, "register", failing_register)
+        with pytest.raises(RemoteError, match="disk full"):
+            service.start(mutation)
+        assert service.active is False  # no Operation was created at all
+
+        transport2, provider2, audit2 = Transport(), Provider(), Audit()
+        service2 = RemoteService(
+            transport2, provider2, provider2, audit2, FileMutationGuard(guard_dir)
+        )
+        await service2.initialize()
+        service2.configure({item})
+        await service2.refresh(item)
+        operation = service2.start(
+            service2.prepare(item, ContainerAction.RESTART, "api")
+        )
+        await provider2.started.wait()
+        provider2.finish.set()
+        await finish(service2)
+        assert operation.status is OperationStatus.COMPLETED
+
+        await service.shutdown()
+        await service2.shutdown()
+
+    asyncio.run(check())
+
+
+def test_pending_store_is_race_free_under_truly_concurrent_registration(
+    tmp_path: Path,
+) -> None:
+    """Many processes registering different operations at nearly the same
+    moment must not lose one another's writes - the dedicated, short-
+    lived lock around the shared JSON file's own read-modify-write
+    transaction (separate from the long-held mutation-wide guard) exists
+    exactly to prevent this classic lost-update race."""
+    import threading
+
+    guard = FileMutationGuard(tmp_path / "shared-guard")
+    targets = [
+        target(project=f"project-{i}", compose_project=f"compose-{i}")
+        for i in range(20)
+    ]
+    operations = [
+        UnresolvedOperation(
+            f"op-{i}",
+            item.project_id,
+            item.environment_id,
+            item.endpoint,
+            item.compose.project_name,
+            None,
+            "restart",
+            None,
+            item.compose_route,
+            None,
+        )
+        for i, item in enumerate(targets)
+    ]
+    threads = [
+        threading.Thread(target=guard.register, args=(operation,))
+        for operation in operations
+    ]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+
+    for item in targets:
+        assert guard.find_conflict(item) is not None, (
+            f"lost a concurrent write for {item}"
+        )
+
+
+def test_corrupt_pending_store_fails_closed_for_every_check(tmp_path: Path) -> None:
+    """An unreadable or malformed shared pending-operation record must
+    block every mutation check that consults it - the same posture
+    `persistence/location.py` already takes for an unreadable profile
+    registry - rather than silently treating "cannot verify" as "nothing
+    pending"."""
+    guard_dir = tmp_path / "shared-guard"
+    guard_dir.mkdir(parents=True)
+    (guard_dir / ".pending-operations.json").write_text("{not valid json")
+    guard = FileMutationGuard(guard_dir)
+    item = target()
+
+    with pytest.raises(RemoteError, match="could not be read"):
+        guard.find_conflict(item)
+    with pytest.raises(RemoteError, match="could not be read"):
+        guard.register(
+            UnresolvedOperation(
+                "op",
+                item.project_id,
+                item.environment_id,
+                item.endpoint,
+                item.compose.project_name,
+                None,
+                "restart",
+                None,
+                None,
+                None,
+            )
+        )
+    with pytest.raises(RemoteError, match="could not be read"):
+        guard.clear("op")
 
 
 def test_shutdown_closes_transport_only_after_the_active_operation_is_audited() -> None:

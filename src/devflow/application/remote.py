@@ -26,6 +26,55 @@ from devflow.integrations.remote_contracts import (
     RemoteTransport,
 )
 
+
+class MutationGuard(Protocol):
+    """Cross-process mutation safety, in two parts:
+
+    - `acquire()`/`release()`: a live mutual-exclusion lock held for one
+      mutation's full in-process lifecycle. `acquire()` raises
+      `RemoteError` immediately if another process already holds it;
+      `release()` always succeeds.
+    - `find_conflict()`/`register()`/`clear()`: a durable record that
+      survives process exit, so a crash or disconnect during an operation
+      with a genuinely unknown outcome continues to block every other
+      DevFlow profile - not merely the ones running at that same moment,
+      which is all the live lock above can ever cover. `register()`
+      raises `RemoteError` (fail-closed) if the record cannot be durably
+      written; a mutation must not be dispatched in that case.
+
+    See `persistence.cross_profile_guard.FileMutationGuard` for the
+    concrete implementation wired in at the composition root.
+    """
+
+    def acquire(self) -> object: ...
+    def release(self, handle: object) -> None: ...
+    def find_conflict(self, target: RemoteTarget) -> UnresolvedOperation | None: ...
+    def register(self, operation: UnresolvedOperation) -> None: ...
+    def clear(self, operation_id: str) -> None: ...
+
+
+class NullMutationGuard:
+    """No cross-process serialization - the default for every existing
+    caller that does not explicitly wire a real guard, so in-process-only
+    behavior (and every existing test) is unchanged unless a guard is
+    passed in explicitly."""
+
+    def acquire(self) -> object:
+        return None
+
+    def release(self, handle: object) -> None:
+        pass
+
+    def find_conflict(self, target: RemoteTarget) -> UnresolvedOperation | None:
+        return None
+
+    def register(self, operation: UnresolvedOperation) -> None:
+        pass
+
+    def clear(self, operation_id: str) -> None:
+        pass
+
+
 STATUS_TTL_SECONDS = 45
 CONFIRMATION_TTL_SECONDS = 30
 RECONNECT_DELAYS = (0.25, 0.75, 1.5)
@@ -74,6 +123,7 @@ class Operation:
     cancelling: bool = False
     restart_status_verified: bool | None = None
     command: asyncio.Task[None] | None = field(default=None, repr=False)
+    guard_handle: object = field(default=None, repr=False)
 
     def cancel(self) -> None:
         if self.cancelling or self.status is not OperationStatus.RUNNING:
@@ -147,11 +197,13 @@ class RemoteService:
         containers: ContainerProvider,
         logs: LogProvider,
         audit: RemoteAudit,
+        guard: MutationGuard | None = None,
     ) -> None:
         self.transport = transport
         self._containers = containers
         self._logs = logs
         self._audit = audit
+        self._guard: MutationGuard = guard if guard is not None else NullMutationGuard()
         self.audit_error = "Remote operation history has not been recovered."
         self._initialized = False
         self.snapshots: dict[RemoteTarget, Snapshot] = {}
@@ -179,6 +231,21 @@ class RemoteService:
             return
         self._unknown = {record.id: record for record in records}
         self.audit_error = ""
+        # Upgrade safety: a record already unresolved in this profile's own
+        # audit before the shared cross-profile guard existed must not
+        # silently stay invisible to every other profile. Idempotent - a
+        # record already registered (by an earlier run of this same
+        # profile) is simply overwritten with itself.
+        for record in records:
+            try:
+                self._guard.register(record)
+            except RemoteError as error:
+                self.audit_error = (
+                    f"{error} A previously-recorded unresolved operation "
+                    "could not be registered with the shared cross-profile "
+                    "guard. Restart DevFlow to retry."
+                )
+                return
 
     def configure(self, targets: set[RemoteTarget]) -> tuple[SSHSettings, ...]:
         removed = self._targets - targets
@@ -369,6 +436,24 @@ class RemoteService:
         finally:
             self._acknowledging.discard(receipt.operation_id)
         self._unknown.pop(receipt.operation_id, None)
+        # The explicit acknowledgement procedure is the one legitimate way
+        # to clear the shared cross-profile record without a definite
+        # resolved outcome - the operator has deliberately reviewed and
+        # accepted the uncertainty, same as it already clears this
+        # profile's own local `_unknown` entry above. The acknowledgement
+        # itself already durably succeeded (the audit write above) by this
+        # point, so a failure here must not be reported as if the
+        # acknowledgement had failed - it only means other profiles stay
+        # conservatively blocked on this target, which is safe, merely
+        # overcautious; it fails future mutations closed instead.
+        try:
+            self._guard.clear(receipt.operation_id)
+        except RemoteError as error:
+            self.audit_error = (
+                f"{error} The acknowledgement was saved, but the shared "
+                "cross-profile record could not be cleared. Restart DevFlow "
+                "to retry."
+            )
 
     def prepare(
         self, target: RemoteTarget, action: ContainerAction, service: str | None
@@ -390,6 +475,16 @@ class RemoteService:
         if self.unresolved(target):
             raise RemoteError(
                 "Refresh and acknowledge the previous unknown outcome before running another action."
+            )
+        # Best-effort, unauthoritative here - the real, race-free
+        # enforcement is start()'s locked re-check immediately before
+        # dispatch. This early check exists only to surface the same
+        # message before the user even confirms an action, when another
+        # DevFlow profile already has a conflicting unresolved operation.
+        if self._guard.find_conflict(target) is not None:
+            raise RemoteError(
+                "Another DevFlow profile has an unresolved outcome for this "
+                "Compose project. Resolve it there before running another action."
             )
         if self.freshness(target) != "Current":
             raise RemoteError(
@@ -479,7 +574,33 @@ class RemoteService:
                 raise RemoteError(message)
             deadline = receipt[1]
         connection = self._connections[mutation.target]
-        operation = Operation(mutation)
+        # Held for this operation's full lifecycle (through _run()'s
+        # post-mutation status refresh) - acquired here, synchronously,
+        # before any other process could also commit to dispatching one.
+        # Raises RemoteError immediately if another DevFlow profile
+        # already holds it, exactly like every other prepare()/start()
+        # validation failure - no operation is created in that case.
+        guard_handle = self._guard.acquire()
+        operation = Operation(mutation, guard_handle=guard_handle)
+        try:
+            # The authoritative, race-free check: prepare()'s own check
+            # above is unlocked and best-effort, so re-verify now that the
+            # live guard is actually held, immediately before committing to
+            # dispatch. Then durably register this operation before it
+            # actually runs - fail-closed: if it cannot be durably
+            # recorded, the mutation must not be dispatched, since a crash
+            # right after dispatch would otherwise leave no cross-profile
+            # record of it at all.
+            if self._guard.find_conflict(mutation.target) is not None:
+                raise RemoteError(
+                    "Another DevFlow profile has an unresolved outcome for "
+                    "this Compose project. Resolve it there before running "
+                    "another action."
+                )
+            self._guard.register(operation.unresolved())
+        except Exception:
+            self._guard.release(guard_handle)
+            raise
         self._active[operation.id] = operation
         self.latest_operation = operation
         task = asyncio.create_task(self._run(operation, connection, deadline))
@@ -632,6 +753,24 @@ class RemoteService:
                 operation.diagnostic += f" Status refresh failed. {error}"
             finally:
                 self._active.pop(operation.id, None)
+                # Only a definite outcome clears the durable cross-profile
+                # record here - an OperationStatus.UNKNOWN result must
+                # keep blocking every other profile, including after this
+                # process exits, until an explicit acknowledge() clears it
+                # (see there) or a later run of this same operation
+                # resolves definitely. A failure to clear is reported, not
+                # swallowed, but must never prevent releasing the live
+                # guard below - otherwise it would stay held forever.
+                if operation.status is not OperationStatus.UNKNOWN:
+                    try:
+                        self._guard.clear(operation.id)
+                    except RemoteError as error:
+                        self.audit_error = (
+                            f"{error} A resolved operation's shared "
+                            "cross-profile record could not be cleared. "
+                            "Restart DevFlow to retry."
+                        )
+                self._guard.release(operation.guard_handle)
                 if (
                     target not in self._targets
                     and not any(item.ssh == target.ssh for item in self._targets)
