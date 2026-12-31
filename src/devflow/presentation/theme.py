@@ -33,49 +33,52 @@ class Colors:
     info: str
 
 
-# Graphite Design 2.0 palette (graphite-kit/tokens.json), with two values
-# the token file deliberately leaves to implementation: `selection` (a
-# low-alpha accent tint over `panel`/`elevated`, computed rather than
-# invented, so hover/selected states read as "accent-tinted" consistent
-# with the reference) and `accent_hover` (accent shifted toward white in
-# dark mode, toward black in light mode). Every other value is copied
-# directly from tokens.json without adjustment. Contrast for every
-# foreground/background pairing actually used below is verified in
-# `deliverables/graphite-v2-prototype-1.zip`'s contrast-ratios.txt, not
-# assumed from the source palette alone.
+# macOS-native palette (Stage N.1) - the indigo accent and semantic status
+# hues are retained unchanged from Graphite Design 2.0 per the approved
+# direction ("indigo retained as the brand accent"); every neutral
+# (background/sidebar/panel/elevated/border/text/muted) is revised toward
+# Apple's own dark-gray/light-gray families - in particular the previous
+# dark background (#0F1115) measured as visually indistinguishable from
+# pure black, which the macos-design skill explicitly calls out as a
+# mistake ("avoid pure black backgrounds - Apple uses dark grays").
+# `selection` (an accent tint blended over the surface color) and
+# `accent_hover` are still computed, not sourced from any spec, for the
+# same reason as before. Every foreground/background pairing actually
+# used in the stylesheet below is verified against the WCAG relative-
+# luminance formula, not assumed - see the Stage N.1 verification output.
 LIGHT = Colors(
-    background="#F5F6F8",
-    sidebar="#E9EBF1",
+    background="#F5F5F7",
+    sidebar="#F0F0F2",
     panel="#FFFFFF",
-    elevated="#E9EBF1",
-    text="#171A22",
-    muted="#50596B",
-    border="#C9CED8",
+    elevated="#EEEEF0",
+    text="#1D1D1F",
+    muted="#5E6066",
+    border="#DCDCE0",
     selection="#EAE9F6",
     accent="#4F46B5",
     accent_hover="#433C9A",
     accent_text="#4338A0",
-    console="#0F1115",
-    console_text="#F1F2F4",
+    console="#1C1C1E",
+    console_text="#F5F5F7",
     alert="#B91C1C",
     success="#166534",
     warning="#854D0E",
     info="#1D4ED8",
 )
 DARK = Colors(
-    background="#0F1115",
-    sidebar="#252A32",
-    panel="#1A1D23",
-    elevated="#252A32",
-    text="#F1F2F4",
-    muted="#969BA6",
-    border="#2F3540",
-    selection="#2A2F45",
+    background="#1C1C1E",
+    sidebar="#1E1E20",
+    panel="#232325",
+    elevated="#2C2C2E",
+    text="#F5F5F7",
+    muted="#98989D",
+    border="#38383A",
+    selection="#34364B",
     accent="#818CF8",
     accent_hover="#909AF9",
     accent_text="#A5B4FC",
-    console="#0F1115",
-    console_text="#F1F2F4",
+    console="#1C1C1E",
+    console_text="#F5F5F7",
     alert="#F87171",
     success="#4ADE80",
     warning="#FBBF24",
@@ -119,8 +122,8 @@ def apply_theme(app: QApplication) -> None:
         QLabel[role="success"] {{ color: {colors.success}; }}
         QLabel[role="warning"] {{ color: {colors.warning}; }}
         QLabel[role="active"] {{ color: {colors.info}; }}
-        QLabel#pageTitle {{ font-size: 28px; font-weight: 650; }}
-        QLabel#sectionTitle, QLabel#brand {{ font-size: 16px; font-weight: 650; }}
+        QLabel#pageTitle {{ font-size: 19px; font-weight: 600; letter-spacing: -0.2px; }}
+        QLabel#sectionTitle, QLabel#brand {{ font-size: 13px; font-weight: 600; }}
         /* `#compactWidgetWindow` (the real top-level/native window) is
         deliberately left unstyled here: Qt does not paint a QSS
         `background` on the same widget that has WA_TranslucentBackground
@@ -151,6 +154,26 @@ def apply_theme(app: QApplication) -> None:
         QToolButton#chromeButton:checked {{
             background: {colors.selection}; color: {colors.accent_text}; border-color: {colors.selection};
         }}
+        /* Reusable borderless toolbar-style control (Stage N.1 foundation
+        - not yet wired into any specific widget). Transparent at rest, a
+        soft highlight on hover/press, same shape language as the
+        existing compact-widget chrome buttons so both read as one
+        family once this is adopted elsewhere. */
+        QToolButton#toolbarControl {{
+            color: {colors.muted}; background: transparent; border: 1px solid transparent;
+            border-radius: {RADIUS_SMALL}px; padding: 4px 8px;
+        }}
+        QToolButton#toolbarControl:hover:enabled {{ background: {colors.elevated}; color: {colors.text}; }}
+        QToolButton#toolbarControl:pressed:enabled {{ background: {colors.selection}; }}
+        QToolButton#toolbarControl:checked {{
+            background: {colors.selection}; color: {colors.accent_text};
+        }}
+        QToolButton#toolbarControl:disabled {{ color: {colors.border}; }}
+        /* The small "●" glyph used by `components.status_dot` - sized
+        down from the default label font so it reads as a dot, not a
+        bullet point; color comes from the existing `role` system
+        (QLabel[role=...] below), so no new color rule is needed. */
+        QLabel#statusDot {{ font-size: 9px; }}
         QToolButton#launcherTile {{
             color: {colors.text}; background: {colors.elevated};
             border: 1px solid {colors.border}; border-radius: {RADIUS_MEDIUM}px;

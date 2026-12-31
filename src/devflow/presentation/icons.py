@@ -1,3 +1,4 @@
+import math
 from pathlib import Path
 
 from PySide6.QtCore import QPointF, QRectF, Qt
@@ -275,4 +276,111 @@ def terminal_icon(color: str) -> QIcon:
         chevron.lineTo(5.5, 12)
         painter.drawPath(chevron)
         painter.drawLine(QPointF(10, 12.3), QPointF(13.5, 12.3))
+    return QIcon(pixmap)
+
+
+# ---- sidebar navigation (Stage N.1: consistent monoline set, replacing
+# Qt's generic QStyle.standardIcon() fallbacks previously used in the
+# main window's navigation list) -------------------------------------
+
+
+def dashboard_icon(color: str) -> QIcon:
+    pixmap, painter = _canvas()
+    with painter:
+        pen = QPen(QColor(color), 1.5)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        for rect in (
+            QRectF(2.5, 2.5, 6, 6),
+            QRectF(9.5, 2.5, 6, 6),
+            QRectF(2.5, 9.5, 6, 6),
+            QRectF(9.5, 9.5, 6, 6),
+        ):
+            painter.drawRoundedRect(rect, 1.4, 1.4)
+    return QIcon(pixmap)
+
+
+def containers_icon(color: str) -> QIcon:
+    """A simple isometric box - deliberately generic, not any specific
+    container-runtime logo."""
+    pixmap, painter = _canvas()
+    with painter:
+        pen = QPen(QColor(color), 1.5)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        box = QPainterPath()
+        box.moveTo(9, 2.5)
+        box.lineTo(15, 5.8)
+        box.lineTo(15, 12.2)
+        box.lineTo(9, 15.5)
+        box.lineTo(3, 12.2)
+        box.lineTo(3, 5.8)
+        box.closeSubpath()
+        painter.drawPath(box)
+        seams = QPainterPath()
+        seams.moveTo(3, 5.8)
+        seams.lineTo(9, 9)
+        seams.lineTo(15, 5.8)
+        seams.moveTo(9, 9)
+        seams.lineTo(9, 15.5)
+        painter.drawPath(seams)
+    return QIcon(pixmap)
+
+
+def logs_icon(color: str) -> QIcon:
+    pixmap, painter = _canvas()
+    with painter:
+        pen = QPen(QColor(color), 1.5)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawRoundedRect(QRectF(3, 2.5, 12, 13), 1.6, 1.6)
+        for y in (6, 9, 12):
+            painter.drawLine(QPointF(5.5, y), QPointF(12.5, y))
+    return QIcon(pixmap)
+
+
+def history_icon(color: str) -> QIcon:
+    pixmap, painter = _canvas()
+    with painter:
+        pen = QPen(QColor(color), 1.5)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        # An open arc (not a full circle) so the trailing arrowhead reads
+        # as "turning back in time", not a stray mark next to a clock.
+        painter.drawArc(QRectF(2.5, 2.5, 13, 13), 55 * 16, 275 * 16)
+        arrow = QPainterPath()
+        arrow.moveTo(4.3, 3.6)
+        arrow.lineTo(2.6, 5.6)
+        arrow.lineTo(6, 6.2)
+        painter.fillPath(arrow, QColor(color))
+        hands = QPainterPath()
+        hands.moveTo(9, 6.2)
+        hands.lineTo(9, 9.3)
+        hands.lineTo(11.5, 11)
+        painter.drawPath(hands)
+    return QIcon(pixmap)
+
+
+def settings_icon(color: str) -> QIcon:
+    pixmap, painter = _canvas()
+    with painter:
+        pen = QPen(QColor(color), 1.5)
+        pen.setJoinStyle(Qt.PenJoinStyle.RoundJoin)
+        pen.setCapStyle(Qt.PenCapStyle.RoundCap)
+        painter.setPen(pen)
+        painter.setBrush(Qt.BrushStyle.NoBrush)
+        painter.drawEllipse(QRectF(5.3, 5.3, 7.4, 7.4))
+        cx, cy, r1, r2 = 9, 9, 6.6, 7.9
+        for i in range(8):
+            angle = math.radians(i * 45)
+            x1, y1 = cx + r1 * math.cos(angle), cy + r1 * math.sin(angle)
+            x2, y2 = cx + r2 * math.cos(angle), cy + r2 * math.sin(angle)
+            painter.drawLine(QPointF(x1, y1), QPointF(x2, y2))
     return QIcon(pixmap)

@@ -1,5 +1,12 @@
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QLabel, QScrollArea, QVBoxLayout, QWidget
+from PySide6.QtWidgets import (
+    QFrame,
+    QHBoxLayout,
+    QLabel,
+    QScrollArea,
+    QVBoxLayout,
+    QWidget,
+)
 
 from devflow.domain.remote import ConnectionState
 from devflow.domain.runs import RunStatus
@@ -68,6 +75,39 @@ def set_status_pill(widget: QLabel, text: str, role: str = "") -> None:
     widget.setProperty("role", role)
     widget.style().unpolish(widget)
     widget.style().polish(widget)
+
+
+def status_dot(text: str = "", role: str = "") -> QWidget:
+    """Stage N.1 reusable status indicator: a small colored "●" glyph
+    (`QLabel#statusDot`, sized down in theme.py) next to a plain-text
+    description - the macos-design-skill-aligned replacement for
+    `status_pill`'s filled badge, built here as foundation and not yet
+    wired into any page or the compact widget. The dot's role/color is
+    purely an accelerator; `text_label` always carries the actual
+    condition in words at normal (never muted-only) text color, so
+    status is never communicated by color alone.
+
+    Exposes `.dot` and `.text_label` so callers can inspect/test either
+    part directly; `set_status_dot` below is the paired mutator, mirroring
+    `status_pill`/`set_status_pill`'s existing calling convention.
+    """
+    widget = QWidget()
+    layout = QHBoxLayout(widget)
+    layout.setContentsMargins(0, 0, 0, 0)
+    layout.setSpacing(6)
+    widget.dot = label("●", name="statusDot")
+    widget.text_label = label(text)
+    layout.addWidget(widget.dot, 0, Qt.AlignmentFlag.AlignVCenter)
+    layout.addWidget(widget.text_label, 0, Qt.AlignmentFlag.AlignVCenter)
+    widget.dot.setProperty("role", role)
+    return widget
+
+
+def set_status_dot(widget: QWidget, text: str, role: str = "") -> None:
+    widget.text_label.setText(text)
+    widget.dot.setProperty("role", role)
+    widget.dot.style().unpolish(widget.dot)
+    widget.dot.style().polish(widget.dot)
 
 
 def run_status_role(

@@ -1,6 +1,7 @@
 from PySide6.QtCore import QEvent
 from PySide6.QtGui import QAction, QCloseEvent, QKeySequence
 from PySide6.QtWidgets import (
+    QApplication,
     QFrame,
     QHBoxLayout,
     QListWidget,
@@ -8,7 +9,6 @@ from PySide6.QtWidgets import (
     QMainWindow,
     QPushButton,
     QStackedWidget,
-    QStyle,
     QVBoxLayout,
     QWidget,
 )
@@ -17,10 +17,18 @@ from devflow.domain.remote import OperationStatus
 from devflow.presentation.components import label
 from devflow.presentation.controller import DesktopController
 from devflow.presentation.dashboard import Dashboard
+from devflow.presentation.icons import (
+    containers_icon,
+    dashboard_icon,
+    history_icon,
+    logs_icon,
+    settings_icon,
+)
 from devflow.presentation.pages import HistoryPage, SettingsPage
 from devflow.presentation.profile_controller import ProfileController
 from devflow.presentation.remote_pages import ContainersPage, LogsPage, operation_text
 from devflow.presentation.sync_dialog import SyncConfirmation
+from devflow.presentation.theme import current_colors
 
 
 class MainWindow(QMainWindow):
@@ -53,19 +61,18 @@ class MainWindow(QMainWindow):
         self.navigation.setAccessibleName("Navigation")
         self.navigation.setObjectName("navigation")
         entries = [
-            ("Dashboard", QStyle.StandardPixmap.SP_ComputerIcon),
-            ("Run history", QStyle.StandardPixmap.SP_FileDialogDetailedView),
-            ("Settings", QStyle.StandardPixmap.SP_FileDialogContentsView),
+            ("Dashboard", dashboard_icon),
+            ("Run history", history_icon),
+            ("Settings", settings_icon),
         ]
         if controller.remote is not None:
             entries[1:1] = [
-                ("Containers", QStyle.StandardPixmap.SP_DirIcon),
-                ("Logs", QStyle.StandardPixmap.SP_FileIcon),
+                ("Containers", containers_icon),
+                ("Logs", logs_icon),
             ]
-        for title, icon in entries:
-            self.navigation.addItem(
-                QListWidgetItem(self.style().standardIcon(icon), title)
-            )
+        self._navigation_icon_factories = entries
+        for title, factory in entries:
+            self.navigation.addItem(QListWidgetItem(factory(self._icon_color()), title))
         sidebar_layout.addWidget(self.navigation, 1)
         layout.addWidget(sidebar)
 
@@ -120,6 +127,27 @@ class MainWindow(QMainWindow):
         quit_action.setMenuRole(QAction.MenuRole.QuitRole)
         quit_action.setShortcut(QKeySequence.StandardKey.Quit)
         quit_action.triggered.connect(controller.request_quit)
+
+        QApplication.instance().styleHints().colorSchemeChanged.connect(
+            self._refresh_navigation_icons
+        )
+
+    def _icon_color(self) -> str:
+        """The current theme's text color, so sidebar navigation icons -
+        painted to fixed-color pixmaps outside the stylesheet - read as
+        primary chrome rather than secondary, matching the compact widget's
+        `_tile_icon_color` convention."""
+        app = QApplication.instance()
+        return current_colors(app).text if app is not None else "#1D1D1F"
+
+    def _refresh_navigation_icons(self) -> None:
+        """Sidebar icons are rendered to fixed-color pixmaps, so they do not
+        repaint on their own when the system appearance flips - this keeps
+        them in lockstep with `colorSchemeChanged`, mirroring the compact
+        widget's `_refresh_icon_colors`."""
+        color = self._icon_color()
+        for row, (_, factory) in enumerate(self._navigation_icon_factories):
+            self.navigation.item(row).setIcon(factory(color))
 
     def confirmation_sources(self) -> tuple[object, ...]:
         """Confirmation-dialog owners a profile switch must check before
