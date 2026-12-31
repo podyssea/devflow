@@ -22,7 +22,7 @@ export DEVFLOW_DATA_DIR="$devflow_data"
 uv run python -m devflow
 ```
 
-The example creates a disposable Git repository. The **Git status** card shows an actionable message if Git is unavailable, and the sync fixture still works. Relaunch from the same terminal to see the same history. To keep the example in the default application data directory, use the commands below. The copy commands preserve any existing files with the same names.
+The example creates a disposable Git repository. The **Git & Tools** section shows an actionable message if Git is unavailable, and the sync fixture still works. Relaunch from the same terminal to see the same history. To keep the example in the default application data directory, use the commands below. The copy commands preserve any existing files with the same names.
 
 ```sh
 unset DEVFLOW_DATA_DIR
